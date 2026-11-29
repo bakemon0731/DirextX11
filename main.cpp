@@ -1,4 +1,5 @@
-﻿#include <winsock2.h>
+﻿#include <algorithm>
+#include <winsock2.h>
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h> 
@@ -13,6 +14,9 @@
 #include "NetworkManager.h"
 #include "TCPServer.h"
 #include "TCPClient.h"
+#include "UDPSocket.h"
+#include <cstdio>
+#include "UDPSocket.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 
@@ -178,8 +182,10 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
     NetworkManager networkManager;
     TCPServer tcpServer;
     TCPClient tcpClient;
+    UDPSocket udpSocket;
 
     constexpr unsigned short PORT = 27015;
+    constexpr unsigned short UDP_PORT = 27016;
 
     // Winsock初期化
     if (!networkManager.Initialize())
@@ -380,7 +386,54 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
         CoUninitialize();
         return 0;
     }
-
+    
+    // UDP通信処理
+    const bool isHost = (role == IDYES);
+    
+    // UDPソケットを作成
+    if (!udpSocket.Open())
+    {
+        MessageBoxW(
+            nullptr,
+            L"UDP Socket Open Failed.",
+            L"UDP Error",
+            MB_OK | MB_ICONERROR
+        );
+        return 0;
+    }
+    
+    // ホストだけポートを割り当てる
+    if (isHost && !udpSocket.Bind(UDP_PORT))
+    {
+        wchar_t message[128];
+        
+        swprintf_s(
+            message,
+            L"UDP Bind Failed. Error: %d",
+            udpSocket.GetLastErrorCode()
+        );
+        
+        MessageBoxW(
+            nullptr,
+            message,
+            L"UDP Error",
+            MB_OK | MB_ICONERROR
+        );
+        return 0;
+    }
+    
+    // 非ブロッキングに変更
+    if (!udpSocket.SetNonBlocking(true))
+    {
+        MessageBoxW(
+            nullptr,
+             L"UDP Non-blocking Setup Failed.",
+             L"UDP Error",
+             MB_OK | MB_ICONERROR
+        );
+        return 0;
+    }
+    
     WNDCLASSEX wcex = { sizeof(WNDCLASSEX), CS_HREDRAW | CS_VREDRAW, WndProc, 0, 0, hInstance, nullptr, nullptr, nullptr, nullptr, L"DX11Class", nullptr };
     RegisterClassEx(&wcex);
     RECT rc = { 0, 0, (LONG)SCREEN_WIDTH, (LONG)SCREEN_HEIGHT };
@@ -481,9 +534,40 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
     int gameState = 0;
     float gameTimer = 10.0f;
 
+    // 自分が操作するプレイヤー
     std::unique_ptr<Player> player = std::make_unique<Player>();
-    std::unique_ptr<Enemy>  enemy = std::make_unique<Enemy>();
-
+    
+    // 相手の位置を表示するプレイヤー
+    std::unique_ptr<Player> remotePlayer = std::make_unique<Player>();
+    
+    std::unique_ptr<Enemy> enemy = std::make_unique<Enemy>();
+    
+    // ホストは左、クライアントは右からスタート
+    const float localStartX = isHost ? -2.0f : 2.0f;
+    const float remoteStartX = isHost ? 2.0f : -2.0f;
+    
+    player->SetPosition(localStartX, 0.0f);
+    remotePlayer->SetPosition(remoteStartX, 0.0f);
+    
+    // 送信間隔：0.05秒（20回/秒）
+    constexpr float  NETWORK_SEND_INTERVAL = 0.05f;
+    
+    float networkSendTimer = 0.0f;
+    
+    // 自分が送信するパケット番号
+    unsigned int outgoingSequence = 0;
+    
+    // 最後に受信したパケット番号
+    unsigned int lastRemoteSequence = 0;
+    
+    bool hasRemoteSequence = false;
+    bool hasRemotePosition = false;
+    
+    // クライアントの送信元アドレス
+    sockaddr_in remoteAddress{};
+    
+    bool hasRemoteAddress = false;
+    
     LARGE_INTEGER frequency;
     LARGE_INTEGER prevTime;
     QueryPerformanceFrequency(&frequency);
@@ -517,7 +601,8 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
             }
             else if (gameState == 1)
             {
-                player->Update(deltaTime);
+                // 現在操作しているゲームウィンドウだけキーボード入力を受け取る
+                player->Update(deltaTime, GetForegroundWindow() == hWnd);
                 enemy->Update(deltaTime, player->GetPosX(), player->GetPosY());
 
                 gameTimer -= deltaTime;
@@ -540,6 +625,9 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
             {
                 if (GetAsyncKeyState(VK_SPACE) & 0x8000) {
                     player = std::make_unique<Player>();
+
+                    player->SetPosition(localStartX,0.0f);
+
                     enemy = std::make_unique<Enemy>();
                     gameState = 0;
                 }
@@ -555,7 +643,134 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
             else { clearColor[0] = 0.4f;  clearColor[1] = 0.05f; clearColor[2] = 0.05f; clearColor[3] = 1.0f; }
 
             graphics.BeginRender(clearColor);
+            
+            // --------------------------------------------------------
+            // UDP：自分のプレイヤー座標を送信
+            // --------------------------------------------------------
+            networkSendTimer += deltaTime;
+            
+            if (networkSendTimer >= NETWORK_SEND_INTERVAL)
+            {
+                networkSendTimer = 0.0f;
+                
+                // ホストはクライアントのアドレスを取得してから送信
+                const bool canSend = !isHost || hasRemoteAddress;
+                
+                if (canSend)
+                {
+                    char sendBuffer[128];
+                    
+                    const int written = std::snprintf(
+                        sendBuffer, sizeof(sendBuffer),
+                        "POS,%u,%.3f,%.3f",outgoingSequence,
+                        player->GetPosX(), player->GetPosY());
+                    
+                    if (written > 0 && written < static_cast<int>(sizeof(sendBuffer)))
+                    {
+                        std::string packet(sendBuffer, static_cast<size_t>(written));
+                        
+                        bool sendSuccess = false;
+                        
+                        if (isHost)
+                        {
+                            // クライアントに送信
+                            sendSuccess = udpSocket.SendTo(packet, remoteAddress);
+                        }
+                        else
+                        {
+                            // ホストに送信
+                            sendSuccess = udpSocket.SendTo(packet, "127.0.0.1", UDP_PORT);
+                        }
+                        
+                        if (sendSuccess)
+                        {
+                            ++outgoingSequence;
+                        }
+                        else
+                        {
+                            OutputDebugStringA("UDP: Failed to send player position.\n");
+                        }
+                    }
+                }
+            }
+            
+            // --------------------------------------------------------
+            // UDP：相手のプレイヤー座標を受信
+            // --------------------------------------------------------
 
+            while (true)
+            {
+                std::string receivedPacket;
+
+                sockaddr_in senderAddress{};
+
+                bool hasPacket = false;
+
+                // データがある場合だけ受信する
+                if (!udpSocket.TryReceiveFrom(
+                    receivedPacket,
+                    senderAddress,
+                    hasPacket
+                ))
+                {
+                    OutputDebugStringA(
+                        "UDP: Receive error.\n"
+                    );
+
+                    break;
+                }
+
+                // 今は受信データがない
+                if (!hasPacket)
+                {
+                    break;
+                }
+
+                // 受信した座標情報
+                unsigned int receivedSequence = 0;
+
+                float remoteX = 0.0f;
+                float remoteY = 0.0f;
+
+                // POS,番号,X,Y の形式を解析
+                const int parsed = std::sscanf(
+                    receivedPacket.c_str(),
+                    "POS,%u,%f,%f",
+                    &receivedSequence,
+                    &remoteX,
+                    &remoteY
+                );
+
+                // 正しい形式でなければ無視
+                if (parsed != 3)
+                {
+                    continue;
+                }
+
+                // ホストはクライアントの送信元アドレスを記録
+                if (isHost)
+                {
+                    remoteAddress = senderAddress;
+                    hasRemoteAddress = true;
+                }
+
+                // 古いパケットで座標を上書きしない
+                if (!hasRemoteSequence ||
+                    receivedSequence > lastRemoteSequence)
+                {
+                    // 相手の座標を更新
+                    remotePlayer->SetPosition(
+                        remoteX,
+                        remoteY
+                    );
+
+                    lastRemoteSequence = receivedSequence;
+
+                    hasRemoteSequence = true;
+                    hasRemotePosition = true;
+                }
+            }
+            
             // --------------------------------------------------------
             // 【3Dオブジェクトの描画】
             // --------------------------------------------------------
@@ -595,7 +810,21 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
                 cb.mWorld = XMMatrixTranspose(player->GetWorldMatrix(t));
                 ctx->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &cb, 0, 0);
                 ctx->DrawIndexed(36, 0, 0);
-
+                
+                // --- RemotePlayerの描画 ---
+                if (hasRemotePosition)
+                {
+                    ctx->PSSetShader(g_pPixelShader, nullptr, 0);
+                    
+                    ctx->PSGetShaderResources(0, 1, &g_pTextureRV);
+                    
+                    cb.mWorld = XMMatrixTranspose(remotePlayer->GetWorldMatrix(t));
+                    
+                    ctx->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &cb, 0, 0);
+                    
+                    ctx->DrawIndexed(36, 0, 0);
+                }
+                
                 // --- 敵の描画 ---
                 if (enemy->IsAlive()) {
                     if (gameState == 3) {
@@ -642,6 +871,8 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
 
     tcpClient.Disconnect();
     tcpServer.Shutdown();
+    udpSocket.Close();
+    networkManager.Shutdown();
 
     if (!networkManager.Shutdown())
     {

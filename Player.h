@@ -9,7 +9,10 @@ public:
     ~Player();
 
     // デルタタイムを受け取れるように引数を追加
-    void Update(float deltaTime);
+    void Update(float deltaTime, bool acceptInput = true);
+    
+    void SetPosition(float x, float y);
+    
     DirectX::XMMATRIX GetWorldMatrix(float t);
 
     float GetPosX() { return m_posX; }

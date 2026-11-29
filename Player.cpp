@@ -16,8 +16,14 @@ Player::~Player()
 }
 
 // デルタタイムを計算式に乗算
-void Player::Update(float deltaTime)
+void Player::Update(float deltaTime, bool acceptInput)
 {
+    // 入力を許可されていなければ移動しない
+    if (!acceptInput)
+    {
+        return;
+    }
+    
     // 移動量 = スピード * 経過時間（これでどのPCでも同じ速度）
     float moveAmount = m_speed * deltaTime;
 
@@ -25,6 +31,12 @@ void Player::Update(float deltaTime)
     if (GetAsyncKeyState(VK_RIGHT) & 0x8000) { m_posX += moveAmount; }
     if (GetAsyncKeyState(VK_UP) & 0x8000) { m_posY += moveAmount; }
     if (GetAsyncKeyState(VK_DOWN) & 0x8000) { m_posY -= moveAmount; }
+}
+
+void Player::SetPosition(float x, float y)
+{
+    m_posX = x;
+    m_posY = y;
 }
 
 XMMATRIX Player::GetWorldMatrix(float t)
