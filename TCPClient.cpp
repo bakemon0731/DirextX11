@@ -2,6 +2,8 @@
 
 #include <ws2tcpip.h>
 
+#include "TCPMessage.h"
+
 #pragma comment(lib, "Ws2_32.lib")
 
 TCPClient::TCPClient()
@@ -20,7 +22,7 @@ bool TCPClient::Connect(
     unsigned short port
 )
 {
-    // 通信用ソケットを作成
+    // ① 通信用ソケットを作成
     m_socket = socket(
         AF_INET,
         SOCK_STREAM,
@@ -33,13 +35,13 @@ bool TCPClient::Connect(
         return false;
     }
 
-    // 接続先の情報を設定
+    // ② 接続先のアドレス情報を作成
     sockaddr_in serverAddress{};
 
     serverAddress.sin_family = AF_INET;
     serverAddress.sin_port = htons(port);
 
-    // IPアドレスの文字列を変換
+    // ③ IPアドレスを変換
     const int addressResult = InetPtonA(
         AF_INET,
         serverIp,
@@ -48,14 +50,20 @@ bool TCPClient::Connect(
 
     if (addressResult != 1)
     {
-        m_lastErrorCode =
-            (addressResult == 0) ? WSAEINVAL : WSAGetLastError();
+        if (addressResult == 0)
+        {
+            m_lastErrorCode = WSAEINVAL;
+        }
+        else
+        {
+            m_lastErrorCode = WSAGetLastError();
+        }
 
         Disconnect();
         return false;
     }
 
-    // サーバーに接続
+    // ④ サーバーに接続
     if (connect(
         m_socket,
         reinterpret_cast<sockaddr*>(&serverAddress),
@@ -63,11 +71,13 @@ bool TCPClient::Connect(
     ) == SOCKET_ERROR)
     {
         m_lastErrorCode = WSAGetLastError();
+
         Disconnect();
         return false;
     }
 
     m_lastErrorCode = 0;
+
     return true;
 }
 
@@ -85,4 +95,26 @@ void TCPClient::Disconnect()
 int TCPClient::GetLastErrorCode() const
 {
     return m_lastErrorCode;
+}
+
+bool TCPClient::SendMessageW(
+    const std::string& message
+)
+{
+    return TCPMessage::Send(
+        m_socket,
+        message,
+        m_lastErrorCode
+    );
+}
+
+bool TCPClient::ReceiveMessage(
+    std::string& message
+)
+{
+    return TCPMessage::Receive(
+        m_socket,
+        message,
+        m_lastErrorCode
+    );
 }

@@ -53,9 +53,9 @@ bool NetworkManager::Shutdown()
     }
 
     // Winsockを終了
-    const int result = WSACleanup();
+    const int cleanupResult = WSACleanup();
 
-    if (result == SOCKET_ERROR)
+    if (cleanupResult == SOCKET_ERROR)
     {
         m_lastErrorCode = WSAGetLastError();
         return false;
@@ -65,14 +65,4 @@ bool NetworkManager::Shutdown()
     m_lastErrorCode = 0;
 
     return true;
-}
-
-bool NetworkManager::IsInitialized() const
-{
-    return m_isInitialized;
-}
-
-int NetworkManager::GetLastErrorCode() const
-{
-    return m_lastErrorCode;
 }

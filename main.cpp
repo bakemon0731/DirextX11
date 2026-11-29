@@ -3,10 +3,10 @@
 #include <d3d11.h>
 #include <d3dcompiler.h> 
 #include <directxmath.h> 
-#include <memory>     // std::unique_ptr
-#include <string>     // std::wstring
-#include <vector>     // std::vector
-#include <wincodec.h> // WIC (Windows Imaging Component)
+#include <memory>     
+#include <string>     
+#include <vector>     
+#include <wincodec.h> 
 #include "Player.h" 
 #include "Enemy.h" 
 #include "Graphics.h" 
@@ -159,8 +159,21 @@ bool LoadTextureFromFile(ID3D11Device* pDevice, const wchar_t* filename, ID3D11S
     return SUCCEEDED(hr);
 }
 
-int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
-    CoInitialize(nullptr);
+int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In_ LPSTR lpCmdLine,_In_ int nCmdShow)
+{
+    HRESULT comResult = CoInitialize(nullptr);
+
+    if (FAILED(comResult))
+    {
+        MessageBoxW(
+            nullptr,
+            L"COM initialization failed.",
+            L"Error",
+            MB_OK | MB_ICONERROR
+        );
+
+        return 0;
+    }
 
     NetworkManager networkManager;
     TCPServer tcpServer;
@@ -249,6 +262,40 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
             L"Server",
             MB_OK
         );
+        
+        // クライアントからのメッセージを受信
+        std::string receiveMessage;
+        
+        if (!tcpServer.ReceiveMessage(receiveMessage))
+        {
+            MessageBoxW(
+                nullptr,
+                L"Failed to receive message.",
+                L"Network Error",
+                MB_OK | MB_ICONERROR
+            );
+            return 0;
+        }
+        
+        // 受信したメッセージを表示
+        MessageBoxA(
+            nullptr,
+            receiveMessage.c_str(),
+            "Message From Client",
+            MB_OK
+        );    
+        
+        // クライアントに返信
+        if (!tcpServer.SendMessageW("Hello Client!"))
+        {
+            MessageBoxW(
+                nullptr,
+                L"Failed to send message.",
+                L"Network Error",
+                MB_OK | MB_ICONERROR
+            );
+            return 0;
+        }
     }
     else if (role == IDNO)
     {
@@ -276,12 +323,54 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
             return 0;
         }
 
+        // 接続成功
         MessageBoxW(
             nullptr,
             L"サーバーとの接続に成功しました！",
             L"Client",
             MB_OK
         );
+
+        // サーバーにメッセージを送信
+        if (!tcpClient.SendMessageW("Hello Server!"))
+        {
+			wchar_t message[128];
+
+            swprintf_s(
+                message,
+                L"Failed to send message. Error: %d",
+                tcpClient.GetLastErrorCode()
+            );
+            MessageBoxW(
+                nullptr,
+                message,
+                L"Network Error",
+                MB_OK | MB_ICONERROR
+            );
+			return 0;
+        }
+        
+        // サーバーからの返信を受信
+        std::string receiveMessage;
+        
+        if (!tcpClient.ReceiveMessage(receiveMessage))
+        {
+            MessageBoxW(
+                nullptr,
+                L"Failed to receive message.",
+                L"Network Error",
+                MB_OK | MB_ICONERROR
+            );
+            return 0;
+        }
+        
+        // 受信したメッセージを表示
+        MessageBoxA(
+            nullptr,
+            receiveMessage.c_str(),
+            "Message From Server",
+            MB_OK
+        );    
     }
     else
     {

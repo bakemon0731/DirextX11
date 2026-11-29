@@ -1,6 +1,7 @@
 #pragma once
 
 #include <winsock2.h>
+#include <string>
 
 class TCPServer
 {
@@ -18,6 +19,10 @@ public:
 	void Shutdown();
 
 	INT32 GetLastErrorCode() const;
+	
+	bool SendMessageW(const std::string& message);
+	
+	bool ReceiveMessage(std::string& message);
 
 private:
 	//クライアントからの接続要求を待ち受けるためのソケット

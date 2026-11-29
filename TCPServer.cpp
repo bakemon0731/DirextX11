@@ -1,4 +1,5 @@
 #include "TCPServer.h"
+#include "TCPMessage.h"
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -100,3 +101,14 @@ int TCPServer::GetLastErrorCode() const
 {
     return m_lastErrorCode;
 }
+
+bool TCPServer::SendMessageW(const std::string& message)
+{
+    return TCPMessage::Send(m_clientSocket, message, m_lastErrorCode);
+}
+
+bool TCPServer::ReceiveMessage(std::string& message)
+{
+    return TCPMessage::Receive(m_clientSocket, message, m_lastErrorCode);
+}
+

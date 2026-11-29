@@ -1,6 +1,7 @@
 #pragma once
 
 #include <winsock2.h>
+#include <string>
 
 class TCPClient
 {
@@ -15,6 +16,10 @@ public:
     void Disconnect();
 
     int GetLastErrorCode() const;
+    
+    bool SendMessageW(const std::string& message);
+    
+    bool ReceiveMessage(std::string& message);
 
 private:
     SOCKET m_socket;
