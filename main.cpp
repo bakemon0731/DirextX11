@@ -129,10 +129,11 @@ namespace
         return DefWindowProcW(hWnd, message, wParam, lParam);
     }
 
-    void RenderText(
+    // 指定した矩形内にGDIテキストを描画
+    void RenderTextInRect(
         HWND hWnd,
         const wchar_t* text,
-        int top,
+        RECT rect,
         int size,
         COLORREF color)
     {
@@ -161,9 +162,7 @@ namespace
 
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, color);
-
-        RECT rect = { 0, top, static_cast<LONG>(SCREEN_WIDTH), top + size + 20 };
-        DrawTextW(hdc, text, -1, &rect, DT_CENTER | DT_NOCLIP);
+        DrawTextW(hdc, text, -1, &rect, DT_CENTER | DT_NOCLIP | DT_SINGLELINE);
 
         if (hOldFont)
         {
@@ -175,6 +174,101 @@ namespace
         }
 
         ReleaseDC(hWnd, hdc);
+    }
+
+    // 画面中央に表示する既存UI用
+    void RenderText(
+        HWND hWnd,
+        const wchar_t* text,
+        int top,
+        int size,
+        COLORREF color)
+    {
+        RECT rect = {
+            0,
+            top,
+            static_cast<LONG>(SCREEN_WIDTH),
+            top + size + 20
+        };
+
+        RenderTextInRect(hWnd, text, rect, size, color);
+    }
+
+    // 指定した画面X座標を中心にラベルを描画
+    void RenderTextAt(
+        HWND hWnd,
+        const wchar_t* text,
+        int centerX,
+        int top,
+        int size,
+        COLORREF color)
+    {
+        constexpr int LABEL_WIDTH = 190;
+
+        RECT rect = {
+            centerX - LABEL_WIDTH / 2,
+            top,
+            centerX + LABEL_WIDTH / 2,
+            top + size + 12
+        };
+
+        RenderTextInRect(hWnd, text, rect, size, color);
+    }
+
+    // 3Dワールド座標を画面座標へ変換して、オブジェクトの上に名前を表示
+    void RenderWorldLabel(
+        HWND hWnd,
+        const wchar_t* text,
+        float worldX,
+        float worldY,
+        float worldZ,
+        const XMMATRIX& viewMatrix,
+        const XMMATRIX& projectionMatrix,
+        int fontSize,
+        COLORREF color)
+    {
+        XMVECTOR worldPosition = XMVectorSet(
+            worldX,
+            worldY,
+            worldZ,
+            1.0f
+        );
+
+        XMVECTOR projectedPosition = XMVector3Project(
+            worldPosition,
+            0.0f,
+            0.0f,
+            static_cast<float>(SCREEN_WIDTH),
+            static_cast<float>(SCREEN_HEIGHT),
+            0.0f,
+            1.0f,
+            projectionMatrix,
+            viewMatrix,
+            XMMatrixIdentity()
+        );
+
+        XMFLOAT3 screenPosition{};
+        XMStoreFloat3(&screenPosition, projectedPosition);
+
+        // カメラの外、または画面外にある場合は表示しない
+        if (!std::isfinite(screenPosition.x) ||
+            !std::isfinite(screenPosition.y) ||
+            !std::isfinite(screenPosition.z) ||
+            screenPosition.z < 0.0f || screenPosition.z > 1.0f ||
+            screenPosition.x < 0.0f || screenPosition.x > SCREEN_WIDTH ||
+            screenPosition.y < 0.0f || screenPosition.y > SCREEN_HEIGHT)
+        {
+            return;
+        }
+
+        RenderTextAt(
+            hWnd,
+            text,
+            static_cast<int>(screenPosition.x),
+            static_cast<int>(screenPosition.y),
+            fontSize,
+            color
+        );
     }
 
     std::wstring GetExeDirPath(const wchar_t* fileName)
@@ -1386,15 +1480,17 @@ int WINAPI WinMain(
             XMVECTOR at = XMVectorSet(0.0f, 0.0f, 0.0f, 0.0f);
             XMVECTOR up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
 
-            constantBuffer.mView = XMMatrixTranspose(XMMatrixLookAtLH(eye, at, up));
-            constantBuffer.mProjection = XMMatrixTranspose(
-                XMMatrixPerspectiveFovLH(
-                    XM_PIDIV4,
-                    SCREEN_WIDTH / static_cast<float>(SCREEN_HEIGHT),
-                    0.1f,
-                    100.0f
-                )
+            // 描画とワールド座標ラベルで共通のカメラ行列を使用
+            XMMATRIX viewMatrix = XMMatrixLookAtLH(eye, at, up);
+            XMMATRIX projectionMatrix = XMMatrixPerspectiveFovLH(
+                XM_PIDIV4,
+                SCREEN_WIDTH / static_cast<float>(SCREEN_HEIGHT),
+                0.1f,
+                100.0f
             );
+
+            constantBuffer.mView = XMMatrixTranspose(viewMatrix);
+            constantBuffer.mProjection = XMMatrixTranspose(projectionMatrix);
 
             context->IASetInputLayout(g_pVertexLayout);
             context->VSSetShader(g_pVertexShader, nullptr, 0);
@@ -1420,10 +1516,6 @@ int WINAPI WinMain(
             context->PSSetShaderResources(0, 1, &g_pTextureRV);
 
             constantBuffer.mWorld = XMMatrixTranspose(player->GetWorldMatrix(animationTime));
-            constantBuffer.mView = XMMatrixTranspose(XMMatrixLookAtLH(eye, at, up));
-            constantBuffer.mProjection = XMMatrixTranspose(
-                XMMatrixPerspectiveFovLH(XM_PIDIV4, SCREEN_WIDTH / static_cast<float>(SCREEN_HEIGHT), 0.1f, 100.0f)
-            );
             context->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &constantBuffer, 0, 0);
             context->DrawIndexed(36, 0, 0);
 
@@ -1455,6 +1547,60 @@ int WINAPI WinMain(
                 constantBuffer.mWorld = XMMatrixTranspose(enemy->GetWorldMatrix(animationTime));
                 context->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &constantBuffer, 0, 0);
                 context->DrawIndexed(36, 0, 0);
+            }
+
+            // 画面ごとにローカル/リモートが異なるため、Player A/Bを正しく割り当てる
+            const Player* displayPlayerA =
+                isHost ? player.get() : remotePlayer.get();
+
+            const Player* displayPlayerB =
+                isHost ? remotePlayer.get() : player.get();
+
+            const wchar_t* playerAText =
+                isHost ? L"PLAYER A (YOU)" : L"PLAYER A";
+
+            const wchar_t* playerBText =
+                isHost ? L"PLAYER B" : L"PLAYER B (YOU)";
+
+            // プレイヤーキューブの少し上に名前を表示
+            RenderWorldLabel(
+                hWnd,
+                playerAText,
+                displayPlayerA->GetPosX(),
+                displayPlayerA->GetPosY() + 0.43f,
+                0.0f,
+                viewMatrix,
+                projectionMatrix,
+                16,
+                RGB(100, 210, 255)
+            );
+
+            RenderWorldLabel(
+                hWnd,
+                playerBText,
+                displayPlayerB->GetPosX(),
+                displayPlayerB->GetPosY() + 0.43f,
+                0.0f,
+                viewMatrix,
+                projectionMatrix,
+                16,
+                RGB(255, 220, 100)
+            );
+
+            // 敵が生存している場合はENEMYラベルを表示
+            if (enemy->IsAlive())
+            {
+                RenderWorldLabel(
+                    hWnd,
+                    L"ENEMY",
+                    enemy->GetPosX(),
+                    enemy->GetPosY() + 0.43f,
+                    0.0f,
+                    viewMatrix,
+                    projectionMatrix,
+                    16,
+                    RGB(255, 120, 120)
+                );
             }
         }
 

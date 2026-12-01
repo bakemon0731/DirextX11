@@ -48,7 +48,8 @@ bool GameSession::IsColliding(
     const Enemy& enemy
 ) const
 {
-    constexpr float collisionRange = 0.6f;
+    // 1辺0.55のキューブ同士が接触する距離を基準にする
+    constexpr float collisionRange = 0.55f;
 
     float dx = std::fabs(
         player.GetPosX() - enemy.GetPosX()

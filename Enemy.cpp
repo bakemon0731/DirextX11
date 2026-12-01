@@ -1,5 +1,6 @@
 ﻿
 #include "Enemy.h"
+#include "GameConfig.h"
 
 #include <cmath>
 #include <algorithm>
@@ -9,12 +10,6 @@ using namespace DirectX;
 
 namespace
 {
-    // フィールドの範囲
-    constexpr float MIN_X = -2.5f;
-    constexpr float MAX_X = 2.5f;
-    constexpr float MIN_Y = -1.8f;
-    constexpr float MAX_Y = 1.8f;
-
     // プレイヤーを検知する距離
     constexpr float ESCAPE_RADIUS = 1.5f;
 
@@ -176,29 +171,29 @@ void Enemy::Update(
     // --------------------------------------------
     // フィールドの壁から離れる力を計算
     // --------------------------------------------
-    if (m_posX < MIN_X + BOUNDARY_MARGIN)
+    if (m_posX < GameConfig::ArenaMinX + BOUNDARY_MARGIN)
     {
         directionX +=
-            ((MIN_X + BOUNDARY_MARGIN) - m_posX)
+            ((GameConfig::ArenaMinX + BOUNDARY_MARGIN) - m_posX)
             / BOUNDARY_MARGIN * BOUNDARY_WEIGHT;
     }
-    else if (m_posX > MAX_X - BOUNDARY_MARGIN)
+    else if (m_posX > GameConfig::ArenaMaxX - BOUNDARY_MARGIN)
     {
         directionX -=
-            (m_posX - (MAX_X - BOUNDARY_MARGIN))
+            (m_posX - (GameConfig::ArenaMaxX - BOUNDARY_MARGIN))
             / BOUNDARY_MARGIN * BOUNDARY_WEIGHT;
     }
 
-    if (m_posY < MIN_Y + BOUNDARY_MARGIN)
+    if (m_posY < GameConfig::ArenaMinY + BOUNDARY_MARGIN)
     {
         directionY +=
-            ((MIN_Y + BOUNDARY_MARGIN) - m_posY)
+            ((GameConfig::ArenaMinY + BOUNDARY_MARGIN) - m_posY)
             / BOUNDARY_MARGIN * BOUNDARY_WEIGHT;
     }
-    else if (m_posY > MAX_Y - BOUNDARY_MARGIN)
+    else if (m_posY > GameConfig::ArenaMaxY - BOUNDARY_MARGIN)
     {
         directionY -=
-            (m_posY - (MAX_Y - BOUNDARY_MARGIN))
+            (m_posY - (GameConfig::ArenaMaxY - BOUNDARY_MARGIN))
             / BOUNDARY_MARGIN * BOUNDARY_WEIGHT;
     }
 
@@ -242,7 +237,7 @@ void Enemy::Update(
     );
 
     // 1秒あたりの最大加速度
-    constexpr float MAX_STEERING_ACCELERATION = 5.0f;
+    constexpr float MAX_STEERING_ACCELERATION = 10.0f;
 
     // --------------------------------------------
     //  操舵力を制限
@@ -291,24 +286,24 @@ void Enemy::Update(
     // --------------------------------------------
     // フィールド外に出ないように制限
     // --------------------------------------------
-    m_posX = std::clamp(m_posX, MIN_X, MAX_X);
-    m_posY = std::clamp(m_posY, MIN_Y, MAX_Y);
+    m_posX = std::clamp(m_posX, GameConfig::ArenaMinX, GameConfig::ArenaMaxX);
+    m_posY = std::clamp(m_posY, GameConfig::ArenaMinY, GameConfig::ArenaMaxY);
 
     // 壁の外へ向かう速度を取り除く
-    if (m_posX <= MIN_X && m_velocityX < 0.0f)
+    if (m_posX <= GameConfig::ArenaMinX && m_velocityX < 0.0f)
     {
         m_velocityX = 0.0f;
     }
-    else if (m_posX >= MAX_X && m_velocityX > 0.0f)
+    else if (m_posX >= GameConfig::ArenaMaxX && m_velocityX > 0.0f)
     {
         m_velocityX = 0.0f;
     }
 
-    if (m_posY <= MIN_Y && m_velocityY < 0.0f)
+    if (m_posY <= GameConfig::ArenaMinY && m_velocityY < 0.0f)
     {
         m_velocityY = 0.0f;
     }
-    else if (m_posY >= MAX_Y && m_velocityY > 0.0f)
+    else if (m_posY >= GameConfig::ArenaMaxY && m_velocityY > 0.0f)
     {
         m_velocityY = 0.0f;
     }
@@ -323,9 +318,13 @@ XMMATRIX Enemy::GetWorldMatrix(float t)
     XMMATRIX mRotate =
         XMMatrixRotationRollPitchYaw(t, 0.0f, t);
 
+    XMMATRIX mScale =
+        XMMatrixScaling(0.55f, 0.55f, 0.55f);
+
     XMMATRIX mTranslate =
         XMMatrixTranslation(m_posX, m_posY, 0.0f);
 
-    return mRotate * mTranslate;
+    // 拡大縮小 → 回転 → 移動の順番で適用
+    return mScale * mRotate * mTranslate;
 }
 

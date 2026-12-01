@@ -1,5 +1,7 @@
 ﻿#include "Player.h"
+#include "GameConfig.h"
 #include <windows.h>
+#include <algorithm>
 
 using namespace DirectX;
 
@@ -129,10 +131,14 @@ XMMATRIX Player::GetWorldMatrix(float t)
     XMMATRIX mRotate =
         XMMatrixRotationRollPitchYaw(t, t, 0.0f);
 
+    XMMATRIX mScale =
+        XMMatrixScaling(0.55f, 0.55f, 0.55f);
+
     XMMATRIX mTranslate =
         XMMatrixTranslation(m_posX, m_posY, 0.0f);
 
-    return mRotate * mTranslate;
+    // 拡大縮小 → 回転 → 移動の順番で適用
+    return mScale * mRotate * mTranslate;
 }
 
 unsigned int Player::GetInputMask(bool acceptInput) const
@@ -179,4 +185,8 @@ void Player::UpdateFromInput(float deltaTime,unsigned int inputMask)
 
     if (inputMask & PlayerInputDown)
         m_posY -= moveAmount;
+
+    // プレイヤーがフィールドの外へ出ないように制限する
+    m_posX = std::clamp(m_posX, GameConfig::ArenaMinX, GameConfig::ArenaMaxX);
+    m_posY = std::clamp(m_posY, GameConfig::ArenaMinY, GameConfig::ArenaMaxY);
 }

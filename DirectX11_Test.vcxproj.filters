@@ -77,6 +77,9 @@
     <ClInclude Include="GameSession.h">
       <Filter>ソース ファイル</Filter>
     </ClInclude>
+    <ClInclude Include="GameConfig.h">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="Shader.hlsl">
