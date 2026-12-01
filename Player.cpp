@@ -25,24 +25,7 @@ Player::~Player()
 // --------------------------------------------------------
 void Player::Update(float deltaTime, bool acceptInput)
 {
-    if (!acceptInput)
-    {
-        return;
-    }
-
-    float moveAmount = m_speed * deltaTime;
-
-    if (GetAsyncKeyState(VK_LEFT) & 0x8000)
-        m_posX -= moveAmount;
-
-    if (GetAsyncKeyState(VK_RIGHT) & 0x8000)
-        m_posX += moveAmount;
-
-    if (GetAsyncKeyState(VK_UP) & 0x8000)
-        m_posY += moveAmount;
-
-    if (GetAsyncKeyState(VK_DOWN) & 0x8000)
-        m_posY -= moveAmount;
+    UpdateFromInput(deltaTime,GetInputMask(acceptInput));
 }
 
 // --------------------------------------------------------
@@ -150,4 +133,50 @@ XMMATRIX Player::GetWorldMatrix(float t)
         XMMatrixTranslation(m_posX, m_posY, 0.0f);
 
     return mRotate * mTranslate;
+}
+
+unsigned int Player::GetInputMask(bool acceptInput) const
+{
+    if (!acceptInput)
+    {
+        return 0;
+    }
+
+    unsigned int inputMask = 0;
+
+    if (GetAsyncKeyState(VK_LEFT) & 0x8000)
+        inputMask |= PlayerInputLeft;
+
+    if (GetAsyncKeyState(VK_RIGHT) & 0x8000)
+        inputMask |= PlayerInputRight;
+
+    if (GetAsyncKeyState(VK_UP) & 0x8000)
+        inputMask |= PlayerInputUp;
+
+    if (GetAsyncKeyState(VK_DOWN) & 0x8000)
+        inputMask |= PlayerInputDown;
+
+    return inputMask;
+}
+
+void Player::UpdateFromInput(float deltaTime,unsigned int inputMask)
+{
+    if (deltaTime <= 0.0f)
+    {
+        return;
+    }
+
+    float moveAmount = m_speed * deltaTime;
+
+    if (inputMask & PlayerInputLeft)
+        m_posX -= moveAmount;
+
+    if (inputMask & PlayerInputRight)
+        m_posX += moveAmount;
+
+    if (inputMask & PlayerInputUp)
+        m_posY += moveAmount;
+
+    if (inputMask & PlayerInputDown)
+        m_posY -= moveAmount;
 }

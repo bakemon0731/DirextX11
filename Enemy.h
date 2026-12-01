@@ -12,11 +12,22 @@ public:
     void Update(float deltatime, float playerX, float playerY);
     DirectX::XMMATRIX GetWorldMatrix(float t);
 
-    float GetPosX() { return m_posX; }
-    float GetPosY() { return m_posY; }
+    float GetPosX() const { return m_posX; }
+    float GetPosY() const { return m_posY; }
 
     bool IsAlive() { return m_isAlive; }
     void Destroy() { m_isAlive = false; }
+
+    void SetPosition(float x, float y)
+    {
+        m_posX = x;
+        m_posY = y;
+    }
+
+    void SetAlive(bool alive)
+    {
+        m_isAlive = alive;
+    }
 
 private:
     float m_posX;

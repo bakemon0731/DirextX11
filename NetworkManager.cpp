@@ -66,3 +66,8 @@ bool NetworkManager::Shutdown()
 
     return true;
 }
+
+int NetworkManager::GetLastErrorCode() const
+{
+    return WSAGetLastError();
+}

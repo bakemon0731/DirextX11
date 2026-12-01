@@ -1,913 +1,1550 @@
-﻿#include <algorithm>
-#include <winsock2.h>
+﻿#include <winsock2.h>
 #include <windows.h>
 #include <d3d11.h>
-#include <d3dcompiler.h> 
-#include <directxmath.h> 
-#include <memory>     
-#include <string>     
-#include <vector>     
-#include <wincodec.h> 
-#include "Player.h" 
-#include "Enemy.h" 
-#include "Graphics.h" 
+#include <d3dcompiler.h>
+#include <directxmath.h>
+#include <wincodec.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Player.h"
+#include "Enemy.h"
+#include "Graphics.h"
 #include "NetworkManager.h"
 #include "TCPServer.h"
 #include "TCPClient.h"
 #include "UDPSocket.h"
-#include <cstdio>
+#include "GameSession.h"
+#include "GameState.h"
 
 #pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "Ws2_32.lib")
 
 using namespace DirectX;
 
-const UINT SCREEN_WIDTH = 800;
-const UINT SCREEN_HEIGHT = 600;
+namespace
+{
+    constexpr UINT SCREEN_WIDTH = 800;
+    constexpr UINT SCREEN_HEIGHT = 600;
 
-ID3D11VertexShader* g_pVertexShader = nullptr;
-ID3D11PixelShader* g_pPixelShader = nullptr;
-ID3D11PixelShader* g_pPixelShaderEnemy = nullptr; // 敵用ピクセルシェーダー
-ID3D11PixelShader* g_pPixelShaderMono = nullptr;  // モノクロ用ピクセルシェーダー
-ID3D11InputLayout* g_pVertexLayout = nullptr;
-ID3D11Buffer* g_pVertexBuffer = nullptr;
-ID3D11Buffer* g_pIndexBuffer = nullptr;
-ID3D11ShaderResourceView* g_pTextureRV = nullptr;      // プレイヤー用テクスチャ
-ID3D11ShaderResourceView* g_pTextureEnemyRV = nullptr; // 敵用テクスチャ
-ID3D11SamplerState* g_pSamplerState = nullptr;         // サンプラー
+    constexpr unsigned short TCP_PORT = 27015;
+    constexpr unsigned short UDP_PORT = 27016;
+    constexpr char HOST_IP[] = "127.0.0.1";
 
-struct ConstantBufferData {
-    XMMATRIX mWorld;
-    XMMATRIX mView;
-    XMMATRIX mProjection;
-};
+    constexpr float GAME_TIME_LIMIT = 60.0f;
+    constexpr float NETWORK_SEND_INTERVAL = 0.05f;
+    constexpr float REMOTE_INPUT_TIMEOUT = 0.25f;
 
-// UV座標（tu, tv）を持つ頂点構造体
-struct SimpleVertex {
-    float x, y, z;
-    float nx, ny, nz;
-    float tu, tv;
-};
+    ID3D11VertexShader* g_pVertexShader = nullptr;
+    ID3D11PixelShader* g_pPixelShader = nullptr;
+    ID3D11PixelShader* g_pPixelShaderEnemy = nullptr;
+    ID3D11PixelShader* g_pPixelShaderMono = nullptr;
+    ID3D11InputLayout* g_pVertexLayout = nullptr;
+    ID3D11Buffer* g_pVertexBuffer = nullptr;
+    ID3D11Buffer* g_pIndexBuffer = nullptr;
+    ID3D11ShaderResourceView* g_pTextureRV = nullptr;
+    ID3D11ShaderResourceView* g_pTextureEnemyRV = nullptr;
+    ID3D11SamplerState* g_pSamplerState = nullptr;
 
-LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_DESTROY) { PostQuitMessage(0); return 0; }
-    return DefWindowProc(hWnd, message, wParam, lParam);
-}
+    struct ConstantBufferData
+    {
+        XMMATRIX mWorld;
+        XMMATRIX mView;
+        XMMATRIX mProjection;
+    };
 
-void RenderText(HWND hWnd, IDXGISwapChain* swapChain, const wchar_t* text, int top, int size, COLORREF color) {
-    HDC hdc = GetDC(hWnd);
-    HFONT hFont = CreateFontW(size, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-        SHIFTJIS_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        DEFAULT_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Arial");
-    HFONT hOldFont = (HFONT)SelectObject(hdc, hFont);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, color);
-    RECT rect = { 0, top, SCREEN_WIDTH, top + size + 20 };
-    DrawTextW(hdc, text, -1, &rect, DT_CENTER | DT_NOCLIP);
-    SelectObject(hdc, hOldFont);
-    DeleteObject(hFont);
-    ReleaseDC(hWnd, hdc);
-}
+    struct SimpleVertex
+    {
+        float x, y, z;
+        float nx, ny, nz;
+        float tu, tv;
+    };
 
-// exeと同じフォルダのパスを返す
-std::wstring GetExeDirPath(const wchar_t* fileName) {
-    wchar_t buf[MAX_PATH];
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    std::wstring path(buf);
-    path = path.substr(0, path.find_last_of(L"\\/") + 1);
-    return path + fileName;
-}
+    class ComInitializer
+    {
+    public:
+        ComInitializer() : m_result(CoInitialize(nullptr)) {}
 
-// シェーダーをコンパイルする関数
-bool CompileShader(const wchar_t* fileName, const char* entry, const char* target, ID3DBlob** ppBlob) {
-    ID3DBlob* pError = nullptr;
-    std::wstring exePath = GetExeDirPath(fileName);
-    HRESULT hr = D3DCompileFromFile(exePath.c_str(), nullptr, nullptr, entry, target, 0, 0, ppBlob, &pError);
-    if (FAILED(hr)) {
-        if (pError) { pError->Release(); pError = nullptr; }
-        hr = D3DCompileFromFile(fileName, nullptr, nullptr, entry, target, 0, 0, ppBlob, &pError);
+        ~ComInitializer()
+        {
+            if (SUCCEEDED(m_result))
+            {
+                CoUninitialize();
+            }
+        }
+
+        bool IsInitialized() const
+        {
+            return SUCCEEDED(m_result);
+        }
+
+        HRESULT GetResult() const
+        {
+            return m_result;
+        }
+
+    private:
+        HRESULT m_result;
+    };
+
+    void ReleaseGlobalD3DResources()
+    {
+        if (g_pSamplerState) { g_pSamplerState->Release(); g_pSamplerState = nullptr; }
+        if (g_pTextureEnemyRV) { g_pTextureEnemyRV->Release(); g_pTextureEnemyRV = nullptr; }
+        if (g_pTextureRV) { g_pTextureRV->Release(); g_pTextureRV = nullptr; }
+        if (g_pIndexBuffer) { g_pIndexBuffer->Release(); g_pIndexBuffer = nullptr; }
+        if (g_pVertexBuffer) { g_pVertexBuffer->Release(); g_pVertexBuffer = nullptr; }
+        if (g_pVertexLayout) { g_pVertexLayout->Release(); g_pVertexLayout = nullptr; }
+        if (g_pVertexShader) { g_pVertexShader->Release(); g_pVertexShader = nullptr; }
+        if (g_pPixelShaderMono) { g_pPixelShaderMono->Release(); g_pPixelShaderMono = nullptr; }
+        if (g_pPixelShaderEnemy) { g_pPixelShaderEnemy->Release(); g_pPixelShaderEnemy = nullptr; }
+        if (g_pPixelShader) { g_pPixelShader->Release(); g_pPixelShader = nullptr; }
     }
 
-    if (FAILED(hr)) {
-        if (pError) {
-            MessageBoxA(nullptr, (char*)pError->GetBufferPointer(), "Shader compile error", MB_OK);
+    class D3DResourceGuard
+    {
+    public:
+        ~D3DResourceGuard()
+        {
+            ReleaseGlobalD3DResources();
+        }
+    };
+
+    LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (message == WM_DESTROY)
+        {
+            PostQuitMessage(0);
+            return 0;
+        }
+
+        return DefWindowProcW(hWnd, message, wParam, lParam);
+    }
+
+    void RenderText(
+        HWND hWnd,
+        const wchar_t* text,
+        int top,
+        int size,
+        COLORREF color)
+    {
+        HDC hdc = GetDC(hWnd);
+        if (!hdc)
+        {
+            return;
+        }
+
+        HFONT hFont = CreateFontW(
+            size, 0, 0, 0, FW_BOLD,
+            FALSE, FALSE, FALSE,
+            SHIFTJIS_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            DEFAULT_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE,
+            L"Arial"
+        );
+
+        HFONT hOldFont = nullptr;
+        if (hFont)
+        {
+            hOldFont = static_cast<HFONT>(SelectObject(hdc, hFont));
+        }
+
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, color);
+
+        RECT rect = { 0, top, static_cast<LONG>(SCREEN_WIDTH), top + size + 20 };
+        DrawTextW(hdc, text, -1, &rect, DT_CENTER | DT_NOCLIP);
+
+        if (hOldFont)
+        {
+            SelectObject(hdc, hOldFont);
+        }
+        if (hFont)
+        {
+            DeleteObject(hFont);
+        }
+
+        ReleaseDC(hWnd, hdc);
+    }
+
+    std::wstring GetExeDirPath(const wchar_t* fileName)
+    {
+        wchar_t buffer[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+
+        std::wstring path(buffer);
+        const size_t separator = path.find_last_of(L"\\/");
+
+        if (separator != std::wstring::npos)
+        {
+            path.resize(separator + 1);
+        }
+        else
+        {
+            path.clear();
+        }
+
+        return path + fileName;
+    }
+
+    bool CompileShader(
+        const wchar_t* fileName,
+        const char* entry,
+        const char* target,
+        ID3DBlob** ppBlob)
+    {
+        ID3DBlob* pError = nullptr;
+        std::wstring exePath = GetExeDirPath(fileName);
+
+        HRESULT hr = D3DCompileFromFile(
+            exePath.c_str(), nullptr, nullptr,
+            entry, target, 0, 0, ppBlob, &pError
+        );
+
+        if (FAILED(hr))
+        {
+            if (pError)
+            {
+                pError->Release();
+                pError = nullptr;
+            }
+
+            hr = D3DCompileFromFile(
+                fileName, nullptr, nullptr,
+                entry, target, 0, 0, ppBlob, &pError
+            );
+        }
+
+        if (FAILED(hr))
+        {
+            if (pError)
+            {
+                MessageBoxA(
+                    nullptr,
+                    static_cast<const char*>(pError->GetBufferPointer()),
+                    "Shader compile error",
+                    MB_OK | MB_ICONERROR
+                );
+                pError->Release();
+            }
+            else
+            {
+                std::wstring message =
+                    L"Shader.hlsl が見つかりません。\n次のフォルダを確認してください:\n" + exePath;
+                MessageBoxW(nullptr, message.c_str(), L"Shader Error", MB_OK | MB_ICONERROR);
+            }
+
+            return false;
+        }
+
+        if (pError)
+        {
             pError->Release();
         }
-        else {
-            std::wstring msg = L"Shader.hlsl が見つかりません。\n次のフォルダに置いてください:\n" + exePath;
-            MessageBoxW(nullptr, msg.c_str(), L"エラー", MB_OK);
+
+        return true;
+    }
+
+    bool LoadTextureFromFile(
+        ID3D11Device* pDevice,
+        const wchar_t* filename,
+        ID3D11ShaderResourceView** ppTextureView)
+    {
+        if (!pDevice || !ppTextureView)
+        {
+            return false;
         }
-        return false;
+
+        IWICImagingFactory* pFactory = nullptr;
+        HRESULT hr = CoCreateInstance(
+            CLSID_WICImagingFactory,
+            nullptr,
+            CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&pFactory)
+        );
+
+        if (FAILED(hr))
+        {
+            return false;
+        }
+
+        std::wstring fullPath = GetExeDirPath(filename);
+
+        IWICBitmapDecoder* pDecoder = nullptr;
+        hr = pFactory->CreateDecoderFromFilename(
+            fullPath.c_str(), nullptr, GENERIC_READ,
+            WICDecodeMetadataCacheOnLoad, &pDecoder
+        );
+
+        if (FAILED(hr))
+        {
+            hr = pFactory->CreateDecoderFromFilename(
+                filename, nullptr, GENERIC_READ,
+                WICDecodeMetadataCacheOnLoad, &pDecoder
+            );
+        }
+
+        if (FAILED(hr))
+        {
+            pFactory->Release();
+            return false;
+        }
+
+        IWICBitmapFrameDecode* pFrame = nullptr;
+        hr = pDecoder->GetFrame(0, &pFrame);
+        if (FAILED(hr))
+        {
+            pDecoder->Release();
+            pFactory->Release();
+            return false;
+        }
+
+        IWICFormatConverter* pConverter = nullptr;
+        hr = pFactory->CreateFormatConverter(&pConverter);
+        if (FAILED(hr))
+        {
+            pFrame->Release();
+            pDecoder->Release();
+            pFactory->Release();
+            return false;
+        }
+
+        hr = pConverter->Initialize(
+            pFrame,
+            GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            nullptr,
+            0.0f,
+            WICBitmapPaletteTypeMedianCut
+        );
+
+        if (FAILED(hr))
+        {
+            pConverter->Release();
+            pFrame->Release();
+            pDecoder->Release();
+            pFactory->Release();
+            return false;
+        }
+
+        UINT width = 0;
+        UINT height = 0;
+        hr = pConverter->GetSize(&width, &height);
+
+        if (FAILED(hr) || width == 0 || height == 0)
+        {
+            pConverter->Release();
+            pFrame->Release();
+            pDecoder->Release();
+            pFactory->Release();
+            return false;
+        }
+
+        std::vector<BYTE> pixels(static_cast<size_t>(width) * height * 4);
+        hr = pConverter->CopyPixels(
+            nullptr,
+            width * 4,
+            static_cast<UINT>(pixels.size()),
+            pixels.data()
+        );
+
+        if (FAILED(hr))
+        {
+            pConverter->Release();
+            pFrame->Release();
+            pDecoder->Release();
+            pFactory->Release();
+            return false;
+        }
+
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+        D3D11_SUBRESOURCE_DATA subResource{};
+        subResource.pSysMem = pixels.data();
+        subResource.SysMemPitch = width * 4;
+
+        ID3D11Texture2D* pTexture = nullptr;
+        hr = pDevice->CreateTexture2D(&desc, &subResource, &pTexture);
+
+        if (SUCCEEDED(hr))
+        {
+            hr = pDevice->CreateShaderResourceView(
+                pTexture,
+                nullptr,
+                ppTextureView
+            );
+            pTexture->Release();
+        }
+
+        pConverter->Release();
+        pFrame->Release();
+        pDecoder->Release();
+        pFactory->Release();
+
+        return SUCCEEDED(hr);
     }
-    if (pError) pError->Release();
-    return true;
+
+    bool IsNewerSequence(uint32_t candidate, uint32_t current)
+    {
+        // uint32_tの折り返しにも対応する比較
+        return static_cast<int32_t>(candidate - current) > 0;
+    }
+
+    bool IsTerminalPhase(GamePhase phase)
+    {
+        return phase == GamePhase::PlayerAwon ||
+            phase == GamePhase::PlayerBWon ||
+            phase == GamePhase::Draw ||
+            phase == GamePhase::TimeUp;
+    }
 }
 
-// WICを使って画像ファイルを読み込み、テクスチャを生成する関数
-bool LoadTextureFromFile(ID3D11Device* pDevice, const wchar_t* filename, ID3D11ShaderResourceView** ppTextureView) {
-    IWICImagingFactory* pFactory = nullptr;
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pFactory));
-    if (FAILED(hr)) return false;
-
-    std::wstring fullPath = GetExeDirPath(filename);
-    IWICBitmapDecoder* pDecoder = nullptr;
-    hr = pFactory->CreateDecoderFromFilename(fullPath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &pDecoder);
-    if (FAILED(hr)) {
-        hr = pFactory->CreateDecoderFromFilename(filename, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &pDecoder);
-    }
-    if (FAILED(hr)) { pFactory->Release(); return false; }
-
-    IWICBitmapFrameDecode* pFrame = nullptr;
-    hr = pDecoder->GetFrame(0, &pFrame);
-    if (FAILED(hr)) { pDecoder->Release(); pFactory->Release(); return false; }
-
-    IWICFormatConverter* pConverter = nullptr;
-    hr = pFactory->CreateFormatConverter(&pConverter);
-    if (FAILED(hr)) { pFrame->Release(); pDecoder->Release(); pFactory->Release(); return false; }
-
-    hr = pConverter->Initialize(pFrame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0f, WICBitmapPaletteTypeMedianCut);
-    if (FAILED(hr)) { pConverter->Release(); pFrame->Release(); pDecoder->Release(); pFactory->Release(); return false; }
-
-    UINT width = 0, height = 0;
-    pConverter->GetSize(&width, &height);
-
-    std::vector<BYTE> pixels(width * height * 4);
-    hr = pConverter->CopyPixels(nullptr, width * 4, static_cast<UINT>(pixels.size()), pixels.data());
-
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width = width;
-    desc.Height = height;
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-    D3D11_SUBRESOURCE_DATA subResource = {};
-    subResource.pSysMem = pixels.data();
-    subResource.SysMemPitch = width * 4;
-
-    ID3D11Texture2D* pTexture = nullptr;
-    hr = pDevice->CreateTexture2D(&desc, &subResource, &pTexture);
-    if (SUCCEEDED(hr)) {
-        hr = pDevice->CreateShaderResourceView(pTexture, nullptr, ppTextureView);
-        pTexture->Release();
-    }
-
-    pConverter->Release();
-    pFrame->Release();
-    pDecoder->Release();
-    pFactory->Release();
-
-    return SUCCEEDED(hr);
-}
-
-int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In_ LPSTR lpCmdLine,_In_ int nCmdShow)
+int WINAPI WinMain(
+    _In_ HINSTANCE hInstance,
+    _In_opt_ HINSTANCE hPrevInstance,
+    _In_ LPSTR lpCmdLine,
+    _In_ int nCmdShow)
 {
-    HRESULT comResult = CoInitialize(nullptr);
+    (void)hPrevInstance;
+    (void)lpCmdLine;
 
-    if (FAILED(comResult))
+    ComInitializer comInitializer;
+    if (!comInitializer.IsInitialized())
     {
         MessageBoxW(
             nullptr,
             L"COM initialization failed.",
-            L"Error",
+            L"Initialization Error",
             MB_OK | MB_ICONERROR
         );
-
         return 0;
     }
+
+    D3DResourceGuard d3dResourceGuard;
 
     NetworkManager networkManager;
     TCPServer tcpServer;
     TCPClient tcpClient;
     UDPSocket udpSocket;
 
-    constexpr unsigned short PORT = 27015;
-    constexpr unsigned short UDP_PORT = 27016;
-
+    // ----------------------------------------------------
     // Winsock初期化
+    // ----------------------------------------------------
     if (!networkManager.Initialize())
     {
-        MessageBoxW(
-            nullptr,
-            L"Winsock initialization failed.",
-            L"Network Error",
-            MB_OK | MB_ICONERROR
+        wchar_t message[128]{};
+        swprintf_s(
+            message,
+            L"Winsock initialization failed. Error: %d",
+            networkManager.GetLastErrorCode()
         );
 
-        CoUninitialize();
+        MessageBoxW(nullptr, message, L"Network Error", MB_OK | MB_ICONERROR);
         return 0;
     }
 
-    // ホストかクライアントか選択
-    int role = MessageBoxW(
+    // ----------------------------------------------------
+    // ホスト / クライアント選択
+    // ----------------------------------------------------
+    const int role = MessageBoxW(
         nullptr,
         L"ホストとして起動しますか？\n\n"
         L"はい：ホスト\n"
         L"いいえ：クライアント\n"
         L"キャンセル：終了",
-        L"Network Test",
+        L"Enemy Chase - Network Setup",
         MB_YESNOCANCEL | MB_ICONQUESTION
     );
 
-    if (role == IDYES)
+    if (role == IDCANCEL)
     {
-        // サーバー起動
-        if (!tcpServer.Start(PORT))
-        {
-            wchar_t message[128];
+        return 0;
+    }
 
+    const bool isHost = (role == IDYES);
+
+    // ----------------------------------------------------
+    // TCP接続テスト（既存のTCP実装を維持）
+    // ----------------------------------------------------
+    if (isHost)
+    {
+        if (!tcpServer.Start(TCP_PORT))
+        {
+            wchar_t message[128]{};
             swprintf_s(
                 message,
                 L"Server Start Failed. Error: %d",
                 tcpServer.GetLastErrorCode()
             );
-
-            MessageBoxW(
-                nullptr,
-                message,
-                L"Network Error",
-                MB_OK | MB_ICONERROR
-            );
-
-            tcpServer.Shutdown();
-            networkManager.Shutdown();
-            CoUninitialize();
+            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
             return 0;
         }
 
         MessageBoxW(
             nullptr,
-            L"サーバーを起動しました。\n"
-            L"もう1つゲームを起動してクライアントを選択してください。",
-            L"Server",
-            MB_OK
+            L"TCPサーバーを起動しました。\nクライアントの接続を待っています。",
+            L"TCP Server",
+            MB_OK | MB_ICONINFORMATION
         );
 
-        // クライアントの接続を待つ
         if (!tcpServer.AcceptClient())
         {
-            MessageBoxW(
-                nullptr,
-                L"Client Accept Failed.",
-                L"Network Error",
-                MB_OK | MB_ICONERROR
+            wchar_t message[128]{};
+            swprintf_s(
+                message,
+                L"Client Accept Failed. Error: %d",
+                tcpServer.GetLastErrorCode()
             );
-
-            tcpServer.Shutdown();
-            networkManager.Shutdown();
-            CoUninitialize();
+            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
             return 0;
         }
 
         MessageBoxW(
             nullptr,
-            L"クライアントとの接続に成功しました！",
-            L"Server",
-            MB_OK
+            L"クライアントとのTCP接続に成功しました。",
+            L"TCP Server",
+            MB_OK | MB_ICONINFORMATION
         );
-        
-        // クライアントからのメッセージを受信
-        std::string receiveMessage;
-        
-        if (!tcpServer.ReceiveMessage(receiveMessage))
+
+        std::string receivedMessage;
+        if (!tcpServer.ReceiveMessage(receivedMessage))
         {
-            MessageBoxW(
-                nullptr,
-                L"Failed to receive message.",
-                L"Network Error",
-                MB_OK | MB_ICONERROR
+            wchar_t message[128]{};
+            swprintf_s(
+                message,
+                L"TCP Receive Failed. Error: %d",
+                tcpServer.GetLastErrorCode()
             );
+            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
             return 0;
         }
-        
-        // 受信したメッセージを表示
+
         MessageBoxA(
             nullptr,
-            receiveMessage.c_str(),
-            "Message From Client",
-            MB_OK
-        );    
-        
-        // クライアントに返信
+            receivedMessage.c_str(),
+            "TCP Message From Client",
+            MB_OK | MB_ICONINFORMATION
+        );
+
         if (!tcpServer.SendMessageW("Hello Client!"))
         {
-            MessageBoxW(
-                nullptr,
-                L"Failed to send message.",
-                L"Network Error",
-                MB_OK | MB_ICONERROR
+            wchar_t message[128]{};
+            swprintf_s(
+                message,
+                L"TCP Send Failed. Error: %d",
+                tcpServer.GetLastErrorCode()
             );
+            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
             return 0;
         }
     }
-    else if (role == IDNO)
+    else
     {
-        // サーバーに接続
-        if (!tcpClient.Connect("127.0.0.1", PORT))
+        if (!tcpClient.Connect(HOST_IP, TCP_PORT))
         {
-            wchar_t message[128];
-
+            wchar_t message[128]{};
             swprintf_s(
                 message,
                 L"Connection Failed. Error: %d",
                 tcpClient.GetLastErrorCode()
             );
-
-            MessageBoxW(
-                nullptr,
-                message,
-                L"Network Error",
-                MB_OK | MB_ICONERROR
-            );
-
-            tcpClient.Disconnect();
-            networkManager.Shutdown();
-            CoUninitialize();
+            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
             return 0;
         }
 
-        // 接続成功
         MessageBoxW(
             nullptr,
-            L"サーバーとの接続に成功しました！",
-            L"Client",
-            MB_OK
+            L"ホストとのTCP接続に成功しました。",
+            L"TCP Client",
+            MB_OK | MB_ICONINFORMATION
         );
 
-        // サーバーにメッセージを送信
         if (!tcpClient.SendMessageW("Hello Server!"))
         {
-			wchar_t message[128];
-
+            wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"Failed to send message. Error: %d",
+                L"TCP Send Failed. Error: %d",
                 tcpClient.GetLastErrorCode()
             );
-            MessageBoxW(
-                nullptr,
-                message,
-                L"Network Error",
-                MB_OK | MB_ICONERROR
-            );
-			return 0;
-        }
-        
-        // サーバーからの返信を受信
-        std::string receiveMessage;
-        
-        if (!tcpClient.ReceiveMessage(receiveMessage))
-        {
-            MessageBoxW(
-                nullptr,
-                L"Failed to receive message.",
-                L"Network Error",
-                MB_OK | MB_ICONERROR
-            );
+            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
             return 0;
         }
-        
-        // 受信したメッセージを表示
+
+        std::string receivedMessage;
+        if (!tcpClient.ReceiveMessage(receivedMessage))
+        {
+            wchar_t message[128]{};
+            swprintf_s(
+                message,
+                L"TCP Receive Failed. Error: %d",
+                tcpClient.GetLastErrorCode()
+            );
+            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            return 0;
+        }
+
         MessageBoxA(
             nullptr,
-            receiveMessage.c_str(),
-            "Message From Server",
-            MB_OK
-        );    
+            receivedMessage.c_str(),
+            "TCP Message From Server",
+            MB_OK | MB_ICONINFORMATION
+        );
     }
-    else
-    {
-        tcpClient.Disconnect();
-        tcpServer.Shutdown();
-        networkManager.Shutdown();
-        CoUninitialize();
-        return 0;
-    }
-    
-    // UDP通信処理
-    const bool isHost = (role == IDYES);
-    
-    // UDPソケットを作成
+
+    // ----------------------------------------------------
+    // UDP初期化
+    // ----------------------------------------------------
     if (!udpSocket.Open())
     {
-        MessageBoxW(
-            nullptr,
-            L"UDP Socket Open Failed.",
-            L"UDP Error",
-            MB_OK | MB_ICONERROR
+        wchar_t message[128]{};
+        swprintf_s(
+            message,
+            L"UDP Socket Open Failed. Error: %d",
+            udpSocket.GetLastErrorCode()
         );
+        MessageBoxW(nullptr, message, L"UDP Error", MB_OK | MB_ICONERROR);
         return 0;
     }
-    
-    // ホストだけポートを割り当てる
+
     if (isHost && !udpSocket.Bind(UDP_PORT))
     {
-        wchar_t message[128];
-        
+        wchar_t message[128]{};
         swprintf_s(
             message,
             L"UDP Bind Failed. Error: %d",
             udpSocket.GetLastErrorCode()
         );
-        
-        MessageBoxW(
-            nullptr,
-            message,
-            L"UDP Error",
-            MB_OK | MB_ICONERROR
-        );
+        MessageBoxW(nullptr, message, L"UDP Error", MB_OK | MB_ICONERROR);
         return 0;
     }
-    
-    // 非ブロッキングに変更
+
     if (!udpSocket.SetNonBlocking(true))
     {
-        MessageBoxW(
-            nullptr,
-             L"UDP Non-blocking Setup Failed.",
-             L"UDP Error",
-             MB_OK | MB_ICONERROR
+        wchar_t message[128]{};
+        swprintf_s(
+            message,
+            L"UDP Non-blocking Setup Failed. Error: %d",
+            udpSocket.GetLastErrorCode()
         );
+        MessageBoxW(nullptr, message, L"UDP Error", MB_OK | MB_ICONERROR);
         return 0;
     }
-    
-    WNDCLASSEX wcex = { sizeof(WNDCLASSEX), CS_HREDRAW | CS_VREDRAW, WndProc, 0, 0, hInstance, nullptr, nullptr, nullptr, nullptr, L"DX11Class", nullptr };
-    RegisterClassEx(&wcex);
-    RECT rc = { 0, 0, (LONG)SCREEN_WIDTH, (LONG)SCREEN_HEIGHT };
-    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    HWND hWnd = CreateWindow(L"DX11Class", L"DirectX 11", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hInstance, nullptr);
+
+    // ----------------------------------------------------
+    // Unicode版ウィンドウ作成
+    // ----------------------------------------------------
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(WNDCLASSEXW);
+    windowClass.style = CS_HREDRAW | CS_VREDRAW;
+    windowClass.lpfnWndProc = WndProc;
+    windowClass.hInstance = hInstance;
+    windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    windowClass.lpszClassName = L"DX11Class";
+
+    if (!RegisterClassExW(&windowClass))
+    {
+        const DWORD errorCode = GetLastError();
+        if (errorCode != ERROR_CLASS_ALREADY_EXISTS)
+        {
+            wchar_t message[128]{};
+            swprintf_s(message, L"RegisterClassExW Failed. Error: %lu", errorCode);
+            MessageBoxW(nullptr, message, L"Window Error", MB_OK | MB_ICONERROR);
+            return 0;
+        }
+    }
+
+    RECT windowRect{ 0, 0, static_cast<LONG>(SCREEN_WIDTH), static_cast<LONG>(SCREEN_HEIGHT) };
+    AdjustWindowRect(&windowRect, WS_OVERLAPPEDWINDOW, FALSE);
+
+    HWND hWnd = CreateWindowExW(
+        0,
+        L"DX11Class",
+        L"Enemy Chase - Host",
+        WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        windowRect.right - windowRect.left,
+        windowRect.bottom - windowRect.top,
+        nullptr,
+        nullptr,
+        hInstance,
+        nullptr
+    );
+
+    if (!hWnd)
+    {
+        wchar_t message[128]{};
+        swprintf_s(message, L"CreateWindowExW Failed. Error: %lu", GetLastError());
+        MessageBoxW(nullptr, message, L"Window Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    SetWindowTextW(hWnd, isHost ? L"Enemy Chase - Host (Player A)" : L"Enemy Chase - Client (Player B)");
     ShowWindow(hWnd, nCmdShow);
+    UpdateWindow(hWnd);
 
+    // ----------------------------------------------------
+    // DirectX 11初期化
+    // ----------------------------------------------------
     Graphics graphics;
-    if (!graphics.Initialize(hWnd, SCREEN_WIDTH, SCREEN_HEIGHT)) {
-        MessageBoxW(nullptr, L"Graphics::Initialize に失敗しました", L"エラー", MB_OK);
-        CoUninitialize();
+    if (!graphics.Initialize(hWnd, SCREEN_WIDTH, SCREEN_HEIGHT))
+    {
+        MessageBoxW(nullptr, L"Graphics::Initialize に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
         return 0;
     }
 
-    // ---- 頂点シェーダー ----
+    ID3D11Device* device = graphics.GetDevice();
+    ID3D11DeviceContext* context = graphics.GetContext();
+
+    // 頂点シェーダー
     ID3DBlob* pVSBlob = nullptr;
-    if (!CompileShader(L"Shader.hlsl", "VS", "vs_4_0", &pVSBlob)) { CoUninitialize(); return 0; }
-
-    HRESULT hr = graphics.GetDevice()->CreateVertexShader(pVSBlob->GetBufferPointer(), pVSBlob->GetBufferSize(), nullptr, &g_pVertexShader);
-    if (FAILED(hr)) {
-        MessageBoxW(nullptr, L"CreateVertexShader に失敗しました", L"エラー", MB_OK);
-        pVSBlob->Release();
-        CoUninitialize();
+    if (!CompileShader(L"Shader.hlsl", "VS", "vs_4_0", &pVSBlob))
+    {
         return 0;
     }
 
-    // 入力レイアウト
-    D3D11_INPUT_ELEMENT_DESC layout[] = {
+    HRESULT hr = device->CreateVertexShader(
+        pVSBlob->GetBufferPointer(),
+        pVSBlob->GetBufferSize(),
+        nullptr,
+        &g_pVertexShader
+    );
+
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"CreateVertexShader に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        pVSBlob->Release();
+        return 0;
+    }
+
+    D3D11_INPUT_ELEMENT_DESC layout[] =
+    {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 }
     };
-    hr = graphics.GetDevice()->CreateInputLayout(layout, 3, pVSBlob->GetBufferPointer(), pVSBlob->GetBufferSize(), &g_pVertexLayout);
+
+    hr = device->CreateInputLayout(
+        layout,
+        static_cast<UINT>(_countof(layout)),
+        pVSBlob->GetBufferPointer(),
+        pVSBlob->GetBufferSize(),
+        &g_pVertexLayout
+    );
     pVSBlob->Release();
-    if (FAILED(hr)) {
-        MessageBoxW(nullptr, L"CreateInputLayout に失敗しました", L"エラー", MB_OK);
-        CoUninitialize();
+
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"CreateInputLayout に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
         return 0;
     }
 
-    // ---- ピクセルシェーダー（プレイヤー用） ----
+    // プレイヤー用ピクセルシェーダー
     ID3DBlob* pPSBlob = nullptr;
-    if (!CompileShader(L"Shader.hlsl", "PS", "ps_4_0", &pPSBlob)) { CoUninitialize(); return 0; }
-    hr = graphics.GetDevice()->CreatePixelShader(pPSBlob->GetBufferPointer(), pPSBlob->GetBufferSize(), nullptr, &g_pPixelShader);
+    if (!CompileShader(L"Shader.hlsl", "PS", "ps_4_0", &pPSBlob))
+    {
+        return 0;
+    }
+
+    hr = device->CreatePixelShader(
+        pPSBlob->GetBufferPointer(),
+        pPSBlob->GetBufferSize(),
+        nullptr,
+        &g_pPixelShader
+    );
     pPSBlob->Release();
-    if (FAILED(hr)) { MessageBoxW(nullptr, L"CreatePixelShader に失敗しました", L"エラー", MB_OK); CoUninitialize(); return 0; }
 
-    // ---- ピクセルシェーダー（敵用） ----
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"CreatePixelShader に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    // 敵用ピクセルシェーダー
     ID3DBlob* pPSEnemyBlob = nullptr;
-    if (!CompileShader(L"Shader.hlsl", "PS_Enemy", "ps_4_0", &pPSEnemyBlob)) { CoUninitialize(); return 0; }
-    hr = graphics.GetDevice()->CreatePixelShader(pPSEnemyBlob->GetBufferPointer(), pPSEnemyBlob->GetBufferSize(), nullptr, &g_pPixelShaderEnemy);
+    if (!CompileShader(L"Shader.hlsl", "PS_Enemy", "ps_4_0", &pPSEnemyBlob))
+    {
+        return 0;
+    }
+
+    hr = device->CreatePixelShader(
+        pPSEnemyBlob->GetBufferPointer(),
+        pPSEnemyBlob->GetBufferSize(),
+        nullptr,
+        &g_pPixelShaderEnemy
+    );
     pPSEnemyBlob->Release();
-    if (FAILED(hr)) { MessageBoxW(nullptr, L"CreatePixelShader(Enemy) に失敗しました", L"エラー", MB_OK); CoUninitialize(); return 0; }
 
-    // ---- ピクセルシェーダー（モノクロ用） ----
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"CreatePixelShader(Enemy) に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    // モノクロ用ピクセルシェーダー
     ID3DBlob* pPSMonoBlob = nullptr;
-    if (!CompileShader(L"Shader.hlsl", "PS_Monochrome", "ps_4_0", &pPSMonoBlob)) { CoUninitialize(); return 0; }
-    hr = graphics.GetDevice()->CreatePixelShader(pPSMonoBlob->GetBufferPointer(), pPSMonoBlob->GetBufferSize(), nullptr, &g_pPixelShaderMono);
-    pPSMonoBlob->Release();
-    if (FAILED(hr)) { MessageBoxW(nullptr, L"CreatePixelShader(Mono) に失敗しました", L"エラー", MB_OK); CoUninitialize(); return 0; }
+    if (!CompileShader(L"Shader.hlsl", "PS_Monochrome", "ps_4_0", &pPSMonoBlob))
+    {
+        return 0;
+    }
 
-    // ---- 頂点データ（立方体） ----
-    SimpleVertex vertices[] = {
+    hr = device->CreatePixelShader(
+        pPSMonoBlob->GetBufferPointer(),
+        pPSMonoBlob->GetBufferSize(),
+        nullptr,
+        &g_pPixelShaderMono
+    );
+    pPSMonoBlob->Release();
+
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"CreatePixelShader(Mono) に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    // ----------------------------------------------------
+    // 立方体の頂点・インデックス
+    // ----------------------------------------------------
+    SimpleVertex vertices[] =
+    {
         { -0.5f,  0.5f, -0.5f,  0.0f,  0.0f, -1.0f,  0.0f, 0.0f }, {  0.5f,  0.5f, -0.5f,  0.0f,  0.0f, -1.0f,  1.0f, 0.0f }, { -0.5f, -0.5f, -0.5f,  0.0f,  0.0f, -1.0f,  0.0f, 1.0f }, {  0.5f, -0.5f, -0.5f,  0.0f,  0.0f, -1.0f,  1.0f, 1.0f },
         {  0.5f,  0.5f,  0.5f,  0.0f,  0.0f,  1.0f,  0.0f, 0.0f }, { -0.5f,  0.5f,  0.5f,  0.0f,  0.0f,  1.0f,  1.0f, 0.0f }, {  0.5f, -0.5f,  0.5f,  0.0f,  0.0f,  1.0f,  0.0f, 1.0f }, { -0.5f, -0.5f,  0.5f,  0.0f,  0.0f,  1.0f,  1.0f, 1.0f },
         { -0.5f,  0.5f,  0.5f, -1.0f,  0.0f,  0.0f,  0.0f, 0.0f }, { -0.5f,  0.5f, -0.5f, -1.0f,  0.0f,  0.0f,  1.0f, 0.0f }, { -0.5f, -0.5f,  0.5f, -1.0f,  0.0f,  0.0f,  0.0f, 1.0f }, { -0.5f, -0.5f, -0.5f, -1.0f,  0.0f,  0.0f,  1.0f, 1.0f },
         {  0.5f,  0.5f, -0.5f,  1.0f,  0.0f,  0.0f,  0.0f, 0.0f }, {  0.5f,  0.5f,  0.5f,  1.0f,  0.0f,  0.0f,  1.0f, 0.0f }, {  0.5f, -0.5f, -0.5f,  1.0f,  0.0f,  0.0f,  0.0f, 1.0f }, {  0.5f, -0.5f,  0.5f,  1.0f,  0.0f,  0.0f,  1.0f, 1.0f },
         { -0.5f,  0.5f,  0.5f,  0.0f,  1.0f,  0.0f,  0.0f, 0.0f }, {  0.5f,  0.5f,  0.5f,  0.0f,  1.0f,  0.0f,  1.0f, 0.0f }, { -0.5f,  0.5f, -0.5f,  0.0f,  1.0f,  0.0f,  0.0f, 1.0f }, {  0.5f,  0.5f, -0.5f,  0.0f,  1.0f,  0.0f,  1.0f, 1.0f },
-        { -0.5f, -0.5f, -0.5f,  0.0f, -1.0f,  0.0f,  0.0f, 0.0f }, {  0.5f, -0.5f, -0.5f,  0.0f, -1.0f,  0.0f,  1.0f, 0.0f }, { -0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,  0.0f, 1.0f }, {  0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,  1.0f, 1.0f },
+        { -0.5f, -0.5f, -0.5f,  0.0f, -1.0f,  0.0f,  0.0f, 0.0f }, {  0.5f, -0.5f, -0.5f,  0.0f, -1.0f,  0.0f,  1.0f, 0.0f }, { -0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,  0.0f, 1.0f }, {  0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,  1.0f, 1.0f }
     };
 
-    D3D11_BUFFER_DESC bd = {};
-    bd.Usage = D3D11_USAGE_DEFAULT; bd.ByteWidth = sizeof(SimpleVertex) * 24; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-    D3D11_SUBRESOURCE_DATA InitData = {}; InitData.pSysMem = vertices;
-    graphics.GetDevice()->CreateBuffer(&bd, &InitData, &g_pVertexBuffer);
+    D3D11_BUFFER_DESC vertexBufferDesc{};
+    vertexBufferDesc.Usage = D3D11_USAGE_DEFAULT;
+    vertexBufferDesc.ByteWidth = sizeof(vertices);
+    vertexBufferDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
 
-    WORD indices[] = {
-        0, 1, 2,   2, 1, 3,   4, 5, 6,   6, 5, 7,   8, 9, 10,  10,9, 11,
-        12,13,14,  14,13,15,  16,17,18,  18,17,19,  20,21,22,  22,21,23
+    D3D11_SUBRESOURCE_DATA vertexData{};
+    vertexData.pSysMem = vertices;
+
+    hr = device->CreateBuffer(&vertexBufferDesc, &vertexData, &g_pVertexBuffer);
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"Vertex buffer creation failed.", L"DirectX Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    WORD indices[] =
+    {
+        0, 1, 2,   2, 1, 3,   4, 5, 6,   6, 5, 7,   8, 9, 10,  10, 9, 11,
+        12, 13, 14, 14, 13, 15, 16, 17, 18, 18, 17, 19, 20, 21, 22, 22, 21, 23
     };
 
-    D3D11_BUFFER_DESC ibd = {}; ibd.Usage = D3D11_USAGE_DEFAULT; ibd.ByteWidth = sizeof(WORD) * 36; ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
-    D3D11_SUBRESOURCE_DATA InitDataIdx = {}; InitDataIdx.pSysMem = indices;
-    graphics.GetDevice()->CreateBuffer(&ibd, &InitDataIdx, &g_pIndexBuffer);
+    D3D11_BUFFER_DESC indexBufferDesc{};
+    indexBufferDesc.Usage = D3D11_USAGE_DEFAULT;
+    indexBufferDesc.ByteWidth = sizeof(indices);
+    indexBufferDesc.BindFlags = D3D11_BIND_INDEX_BUFFER;
 
-    // ---- テクスチャとサンプラーのロード ----
-    LoadTextureFromFile(graphics.GetDevice(), L"texture.png", &g_pTextureRV);
-    LoadTextureFromFile(graphics.GetDevice(), L"texture_enemy.png", &g_pTextureEnemyRV);
+    D3D11_SUBRESOURCE_DATA indexData{};
+    indexData.pSysMem = indices;
 
-    D3D11_SAMPLER_DESC sampDesc = {};
-    sampDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
-    sampDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
-    sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-    graphics.GetDevice()->CreateSamplerState(&sampDesc, &g_pSamplerState);
+    hr = device->CreateBuffer(&indexBufferDesc, &indexData, &g_pIndexBuffer);
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"Index buffer creation failed.", L"DirectX Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
 
-    float t = 0.0f;
-    int gameState = 0;
-    float gameTimer = 10.0f;
+    // ----------------------------------------------------
+    // テクスチャとサンプラー
+    // ----------------------------------------------------
+    if (!LoadTextureFromFile(device, L"texture.png", &g_pTextureRV))
+    {
+        MessageBoxW(nullptr, L"texture.png の読み込みに失敗しました。EXEと同じフォルダを確認してください。", L"Texture Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
 
-    // 自分が操作するプレイヤー
+    if (!LoadTextureFromFile(device, L"texture_enemy.png", &g_pTextureEnemyRV))
+    {
+        MessageBoxW(nullptr, L"texture_enemy.png の読み込みに失敗しました。EXEと同じフォルダを確認してください。", L"Texture Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    D3D11_SAMPLER_DESC samplerDesc{};
+    samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+    samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+    samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+
+    hr = device->CreateSamplerState(&samplerDesc, &g_pSamplerState);
+    if (FAILED(hr))
+    {
+        MessageBoxW(nullptr, L"Sampler state creation failed.", L"DirectX Error", MB_OK | MB_ICONERROR);
+        return 0;
+    }
+
+    // ----------------------------------------------------
+    // ゲームオブジェクト・セッションの初期化
+    // ----------------------------------------------------
+    GameSession gameSession;
+    gameSession.Reset(GAME_TIME_LIMIT);
+
     std::unique_ptr<Player> player = std::make_unique<Player>();
-    
-    // 相手の位置を表示するプレイヤー
     std::unique_ptr<Player> remotePlayer = std::make_unique<Player>();
-    
     std::unique_ptr<Enemy> enemy = std::make_unique<Enemy>();
-    
-    // ホストは左、クライアントは右からスタート
+
+    // Player A（ホスト）は左、Player B（クライアント）は右
     const float localStartX = isHost ? -2.0f : 2.0f;
     const float remoteStartX = isHost ? 2.0f : -2.0f;
-    
+
     player->SetPosition(localStartX, 0.0f);
     remotePlayer->SetPosition(remoteStartX, 0.0f);
-    
-    // 送信間隔：0.05秒（20回/秒）
-    constexpr float  NETWORK_SEND_INTERVAL = 0.05f;
-    
-    float networkSendTimer = 0.0f;
-    
-    // 自分が送信するパケット番号
-    unsigned int outgoingSequence = 0;
-    
-    // 最後に受信したパケット番号
-    unsigned int lastRemoteSequence = 0;
-    
-    bool hasRemoteSequence = false;
-    bool hasRemotePosition = false;
-    
-    // クライアントの送信元アドレス
+
+    // ゲーム状態の表示用キャッシュ
+    GamePhase currentPhase = GamePhase::Waiting;
+    float displayedRemainingTime = GAME_TIME_LIMIT;
+    int displayedWinnerId = 0;
+
+    // クライアントがホストから最初のSTATEを受信したか
+    bool hasServerSnapshot = false;
+
+    // ホストがクライアントのUDP送信元を記録したか
     sockaddr_in remoteAddress{};
-    
     bool hasRemoteAddress = false;
-    
-    LARGE_INTEGER frequency;
-    LARGE_INTEGER prevTime;
+
+    // クライアントから受信した入力
+    unsigned int remoteInputMask = 0;
+    uint32_t lastInputSequence = 0;
+    bool hasInputSequence = false;
+    float remoteInputAge = REMOTE_INPUT_TIMEOUT + 1.0f;
+
+    // ホストが送信するSTATEの通し番号
+    uint32_t outgoingStateSequence = 0;
+    uint32_t lastServerStateSequence = 0;
+    bool hasServerStateSequence = false;
+
+    // UDP送信タイマー
+    float networkSendTimer = 0.0f;
+
+    // ----------------------------------------------------
+    // メインループ
+    // ----------------------------------------------------
+    LARGE_INTEGER frequency{};
+    LARGE_INTEGER previousTime{};
     QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&prevTime);
+    QueryPerformanceCounter(&previousTime);
 
-    MSG msg = {};
-    while (msg.message != WM_QUIT) {
-        if (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+    MSG msg{};
+
+    while (msg.message != WM_QUIT)
+    {
+        if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
             TranslateMessage(&msg);
-            DispatchMessage(&msg);
+            DispatchMessageW(&msg);
+            continue;
         }
-        else {
-            LARGE_INTEGER currentTime;
-            QueryPerformanceCounter(&currentTime);
-            float deltaTime = static_cast<float>(currentTime.QuadPart - prevTime.QuadPart) / static_cast<float>(frequency.QuadPart);
-            prevTime = currentTime;
 
-            if (deltaTime > 0.1f) deltaTime = 0.16f;
+        LARGE_INTEGER currentTime{};
+        QueryPerformanceCounter(&currentTime);
 
-            t += deltaTime * 0.5f;
+        float deltaTime = static_cast<float>(
+            static_cast<double>(currentTime.QuadPart - previousTime.QuadPart) /
+            static_cast<double>(frequency.QuadPart)
+            );
+        previousTime = currentTime;
+        deltaTime = std::clamp(deltaTime, 0.0f, 0.1f);
 
-            // --------------------------------------------------------
-            // ゲームの更新処理
-            // --------------------------------------------------------
-            if (gameState == 0)
+        const float animationTimeStep = deltaTime;
+        static float animationTime = 0.0f;
+        animationTime += animationTimeStep * 0.5f;
+
+        networkSendTimer += deltaTime;
+
+        // ====================================================
+        // 1. ホスト側：入力タイムアウトを更新
+        // ====================================================
+        if (isHost)
+        {
+            remoteInputAge += deltaTime;
+            if (remoteInputAge > REMOTE_INPUT_TIMEOUT)
             {
-                if (GetAsyncKeyState(VK_RETURN) & 0x8000) {
-                    gameState = 1;
-                    gameTimer = 10.0f;
-                }
+                remoteInputMask = 0;
             }
-            else if (gameState == 1)
+        }
+
+        // ====================================================
+        // 2. クライアント：入力情報を送信
+        // ====================================================
+        if (!isHost && networkSendTimer >= NETWORK_SEND_INTERVAL)
+        {
+            unsigned int inputMask = 0;
+
+            if (currentPhase == GamePhase::Playing && GetForegroundWindow() == hWnd)
             {
-                // 現在操作しているゲームウィンドウだけキーボード入力を受け取る
-                player->Update(deltaTime, GetForegroundWindow() == hWnd);
-                enemy->Update(deltaTime, player->GetPosX(), player->GetPosY());
-
-                gameTimer -= deltaTime;
-                if (gameTimer <= 0.0f) {
-                    gameState = 3; // タイムアップ (ゲームオーバー)
-                }
-
-                float pX = player->GetPosX(); float pY = player->GetPosY();
-                float eX = enemy->GetPosX();  float eY = enemy->GetPosY();
-                float size = 0.6f;
-
-                if (pX + size > eX && pX < eX + size &&
-                    pY + size > eY && pY < eY + size)
-                {
-                    enemy->Destroy();
-                    gameState = 2; // ゲームクリア
-                }
-            }
-            else if (gameState == 2 || gameState == 3)
-            {
-                if (GetAsyncKeyState(VK_SPACE) & 0x8000) {
-                    player = std::make_unique<Player>();
-
-                    player->SetPosition(localStartX,0.0f);
-
-                    enemy = std::make_unique<Enemy>();
-                    gameState = 0;
-                }
+                inputMask = player->GetInputMask(true);
             }
 
-            // --------------------------------------------------------
-            // 画面クリア
-            // --------------------------------------------------------
-            float clearColor[4];
-            if (gameState == 0) { clearColor[0] = 0.05f; clearColor[1] = 0.1f;  clearColor[2] = 0.2f;  clearColor[3] = 1.0f; }
-            else if (gameState == 1) { clearColor[0] = 0.1f;  clearColor[1] = 0.4f;  clearColor[2] = 0.7f;  clearColor[3] = 1.0f; }
-            else if (gameState == 2) { clearColor[0] = 0.9f;  clearColor[1] = 0.6f;  clearColor[2] = 0.1f;  clearColor[3] = 1.0f; }
-            else { clearColor[0] = 0.4f;  clearColor[1] = 0.05f; clearColor[2] = 0.05f; clearColor[3] = 1.0f; }
+            char packetBuffer[64]{};
+            const int written = std::snprintf(
+                packetBuffer,
+                sizeof(packetBuffer),
+                "INPUT,%u,%u",
+                static_cast<unsigned int>(lastInputSequence + 1),
+                inputMask
+            );
 
-            graphics.BeginRender(clearColor);
-            
-            // --------------------------------------------------------
-            // UDP：自分のプレイヤー座標を送信
-            // --------------------------------------------------------
-            networkSendTimer += deltaTime;
-            
-            if (networkSendTimer >= NETWORK_SEND_INTERVAL)
+            if (written > 0 && written < static_cast<int>(sizeof(packetBuffer)))
             {
-                networkSendTimer = 0.0f;
-                
-                // ホストはクライアントのアドレスを取得してから送信
-                const bool canSend = !isHost || hasRemoteAddress;
-                
-                if (canSend)
+                if (udpSocket.SendTo(
+                    std::string(packetBuffer, static_cast<size_t>(written)),
+                    HOST_IP,
+                    UDP_PORT))
                 {
-                    char sendBuffer[128];
-                    
-                    const int written = std::snprintf(
-                        sendBuffer, sizeof(sendBuffer),
-                        "POS,%u,%.3f,%.3f",outgoingSequence,
-                        player->GetPosX(), player->GetPosY());
-                    
-                    if (written > 0 && written < static_cast<int>(sizeof(sendBuffer)))
-                    {
-                        std::string packet(sendBuffer, static_cast<size_t>(written));
-                        
-                        bool sendSuccess = false;
-                        
-                        if (isHost)
-                        {
-                            // クライアントに送信
-                            sendSuccess = udpSocket.SendTo(packet, remoteAddress);
-                        }
-                        else
-                        {
-                            // ホストに送信
-                            sendSuccess = udpSocket.SendTo(packet, "127.0.0.1", UDP_PORT);
-                        }
-                        
-                        if (sendSuccess)
-                        {
-                            ++outgoingSequence;
-                        }
-                        else
-                        {
-                            OutputDebugStringA("UDP: Failed to send player position.\n");
-                        }
-                    }
+                    ++lastInputSequence;
+                }
+                else
+                {
+                    OutputDebugStringA("UDP: INPUT send failed.\n");
                 }
             }
-            
-            // --------------------------------------------------------
-            // UDP：相手のプレイヤー座標を受信
-            // --------------------------------------------------------
+        }
 
-            while (true)
+        // ====================================================
+        // 3. UDP受信
+        // ====================================================
+        while (true)
+        {
+            std::string receivedPacket;
+            sockaddr_in senderAddress{};
+            bool hasPacket = false;
+
+            if (!udpSocket.TryReceiveFrom(receivedPacket, senderAddress, hasPacket))
             {
-                std::string receivedPacket;
+                OutputDebugStringA("UDP: Receive failed.\n");
+                break;
+            }
 
-                sockaddr_in senderAddress{};
+            if (!hasPacket)
+            {
+                break;
+            }
 
-                bool hasPacket = false;
-
-                // データがある場合だけ受信する
-                if (!udpSocket.TryReceiveFrom(
-                    receivedPacket,
-                    senderAddress,
-                    hasPacket
-                ))
-                {
-                    OutputDebugStringA(
-                        "UDP: Receive error.\n"
-                    );
-
-                    break;
-                }
-
-                // 今は受信データがない
-                if (!hasPacket)
-                {
-                    break;
-                }
-
-                // 受信した座標情報
+            // ------------------------------------------------
+            // ホスト：クライアントからINPUTを受信
+            // ------------------------------------------------
+            if (isHost)
+            {
                 unsigned int receivedSequence = 0;
+                unsigned int receivedInputMask = 0;
 
-                float remoteX = 0.0f;
-                float remoteY = 0.0f;
-
-                // POS,番号,X,Y の形式を解析
-                const int parsed = std::sscanf(
+                const int parsed = sscanf_s(
                     receivedPacket.c_str(),
-                    "POS,%u,%f,%f",
+                    "INPUT,%u,%u",
                     &receivedSequence,
-                    &remoteX,
-                    &remoteY
+                    &receivedInputMask
                 );
 
-                // 正しい形式でなければ無視
-                if (parsed != 3)
+                if (parsed != 2)
                 {
                     continue;
                 }
 
-                // ホストはクライアントの送信元アドレスを記録
-                if (isHost)
+                // 未定義の入力ビットを拒否
+                if ((receivedInputMask & ~0x0Fu) != 0)
+                {
+                    continue;
+                }
+
+                // 最初に届いた正しいクライアントを登録
+                if (!hasRemoteAddress)
                 {
                     remoteAddress = senderAddress;
                     hasRemoteAddress = true;
                 }
 
-                // 古いパケットで座標を上書きしない
-                if (!hasRemoteSequence || receivedSequence > lastRemoteSequence)
+                // 登録済みクライアント以外は拒否
+                if (senderAddress.sin_addr.s_addr != remoteAddress.sin_addr.s_addr ||
+                    senderAddress.sin_port != remoteAddress.sin_port)
                 {
-                    if (!hasRemotePosition)
-                    {
-                        remotePlayer->SetPosition(
-                            remoteX,
-                            remoteY
-                        );
-
-                        hasRemotePosition = true;
-                    }
-                    else
-                    {
-                        remotePlayer->SetTargetPosition(
-                            remoteX,
-                            remoteY,
-                            NETWORK_SEND_INTERVAL
-                        );
-                    }
-
-                    lastRemoteSequence = receivedSequence;
-
-                    hasRemoteSequence = true;
+                    continue;
                 }
-            }
 
-            // RemotePlayerの補間を更新
-            remotePlayer->UpdateInterpolation(deltaTime);
-            
-            // --------------------------------------------------------
-            // 【3Dオブジェクトの描画】
-            // --------------------------------------------------------
-            if (gameState == 1 || gameState == 2 || gameState == 3)
-            {
-                ConstantBufferData cb;
-                XMVECTOR Eye = XMVectorSet(0.0f, 2.0f, -4.0f, 0.0f);
-                XMVECTOR At = XMVectorSet(0.0f, 0.0f, 0.0f, 0.0f);
-                XMVECTOR Up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
-                cb.mView = XMMatrixLookAtLH(Eye, At, Up);
-                cb.mProjection = XMMatrixPerspectiveFovLH(XM_PIDIV4, SCREEN_WIDTH / (float)SCREEN_HEIGHT, 0.1f, 100.0f);
-                cb.mView = XMMatrixTranspose(cb.mView);
-                cb.mProjection = XMMatrixTranspose(cb.mProjection);
-
-                ID3D11DeviceContext* ctx = graphics.GetContext();
-                ctx->IASetInputLayout(g_pVertexLayout);
-                ctx->VSSetShader(g_pVertexShader, nullptr, 0);
-
-                ID3D11Buffer* cbPtr = graphics.GetConstantBuffer();
-                ctx->VSSetConstantBuffers(0, 1, &cbPtr);
-
-                ctx->PSSetSamplers(0, 1, &g_pSamplerState);
-
-                UINT stride = sizeof(SimpleVertex); UINT offset = 0;
-                ctx->IASetVertexBuffers(0, 1, &g_pVertexBuffer, &stride, &offset);
-                ctx->IASetIndexBuffer(g_pIndexBuffer, DXGI_FORMAT_R16_UINT, 0);
-                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-                // --- プレイヤーの描画 ---
-                if (gameState == 3) {
-                    ctx->PSSetShader(g_pPixelShaderMono, nullptr, 0); // タイムアップ時はモノクロ
-                }
-                else {
-                    ctx->PSSetShader(g_pPixelShader, nullptr, 0);
-                }
-                ctx->PSSetShaderResources(0, 1, &g_pTextureRV);
-                cb.mWorld = XMMatrixTranspose(player->GetWorldMatrix(t));
-                ctx->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &cb, 0, 0);
-                ctx->DrawIndexed(36, 0, 0);
-                
-                // --- RemotePlayerの描画 ---
-                if (hasRemotePosition)
+                if (!hasInputSequence || IsNewerSequence(receivedSequence, lastInputSequence))
                 {
-                    ctx->PSSetShader(g_pPixelShader, nullptr, 0);
-                    
-                    ctx->PSSetShaderResources(0,1,&g_pTextureRV);
-                    
-                    cb.mWorld = XMMatrixTranspose(remotePlayer->GetWorldMatrix(t));
-                    
-                    ctx->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &cb, 0, 0);
-                    
-                    ctx->DrawIndexed(36, 0, 0);
-                }
-                
-                // --- 敵の描画 ---
-                if (enemy->IsAlive()) {
-                    if (gameState == 3) {
-                        ctx->PSSetShader(g_pPixelShaderMono, nullptr, 0); // タイムアップ時はモノクロ
-                    }
-                    else {
-                        ctx->PSSetShader(g_pPixelShaderEnemy, nullptr, 0);
-                    }
-                    ctx->PSSetShaderResources(0, 1, &g_pTextureEnemyRV);
-                    cb.mWorld = XMMatrixTranspose(enemy->GetWorldMatrix(t));
-                    ctx->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &cb, 0, 0);
-                    ctx->DrawIndexed(36, 0, 0);
+                    remoteInputMask = receivedInputMask;
+                    remoteInputAge = 0.0f;
+                    lastInputSequence = receivedSequence;
+                    hasInputSequence = true;
                 }
             }
+            // ------------------------------------------------
+            // クライアント：ホストからSTATEを受信
+            // ------------------------------------------------
+            else
+            {
+                // 今回はlocalhostテスト。ホストのIPとUDPポートを確認
+                if (senderAddress.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+                    senderAddress.sin_port != htons(UDP_PORT))
+                {
+                    continue;
+                }
 
-            // --------------------------------------------------------
-            //  画面の最前面への文字の描画
-            // --------------------------------------------------------
-            if (gameState == 0)
-            {
-                RenderText(hWnd, nullptr, L"CUBIC ATTACK 3D", 180, 50, RGB(255, 255, 255));
-                RenderText(hWnd, nullptr, L"Press [ ENTER ] to Start", 320, 24, RGB(200, 200, 200));
+                unsigned int receivedSequence = 0;
+                int receivedPhase = 0;
+                float receivedRemainingTime = 0.0f;
+                int receivedWinner = 0;
+                int receivedEnemyAlive = 0;
+
+                float playerAX = 0.0f;
+                float playerAY = 0.0f;
+                float playerBX = 0.0f;
+                float playerBY = 0.0f;
+                float enemyX = 0.0f;
+                float enemyY = 0.0f;
+
+                const int parsed = sscanf_s(
+                    receivedPacket.c_str(),
+                    "STATE,%u,%d,%f,%d,%d,%f,%f,%f,%f,%f,%f",
+                    &receivedSequence,
+                    &receivedPhase,
+                    &receivedRemainingTime,
+                    &receivedWinner,
+                    &receivedEnemyAlive,
+                    &playerAX,
+                    &playerAY,
+                    &playerBX,
+                    &playerBY,
+                    &enemyX,
+                    &enemyY
+                );
+
+                if (parsed != 11)
+                {
+                    continue;
+                }
+
+                if (receivedPhase < static_cast<int>(GamePhase::Waiting) ||
+                    receivedPhase > static_cast<int>(GamePhase::TimeUp) ||
+                    receivedWinner < 0 || receivedWinner > 2 ||
+                    (receivedEnemyAlive != 0 && receivedEnemyAlive != 1))
+                {
+                    continue;
+                }
+
+                if (!std::isfinite(receivedRemainingTime) ||
+                    !std::isfinite(playerAX) || !std::isfinite(playerAY) ||
+                    !std::isfinite(playerBX) || !std::isfinite(playerBY) ||
+                    !std::isfinite(enemyX) || !std::isfinite(enemyY))
+                {
+                    continue;
+                }
+
+                if (receivedRemainingTime < 0.0f ||
+                    receivedRemainingTime > GAME_TIME_LIMIT)
+                {
+                    continue;
+                }
+
+                if (hasServerStateSequence &&
+                    !IsNewerSequence(receivedSequence, lastServerStateSequence))
+                {
+                    continue;
+                }
+
+                lastServerStateSequence = receivedSequence;
+                hasServerStateSequence = true;
+
+                currentPhase = static_cast<GamePhase>(receivedPhase);
+                displayedRemainingTime = receivedRemainingTime;
+                displayedWinnerId = receivedWinner;
+
+                // クライアントのLocalPlayerはPlayer B、RemotePlayerはPlayer A
+                if (!hasServerSnapshot)
+                {
+                    remotePlayer->SetPosition(playerAX, playerAY);
+                    player->SetPosition(playerBX, playerBY);
+                    hasServerSnapshot = true;
+                }
+                else
+                {
+                    remotePlayer->SetTargetPosition(
+                        playerAX,
+                        playerAY,
+                        NETWORK_SEND_INTERVAL
+                    );
+
+                    player->SetTargetPosition(
+                        playerBX,
+                        playerBY,
+                        NETWORK_SEND_INTERVAL
+                    );
+                }
+
+                enemy->SetPosition(enemyX, enemyY);
+                enemy->SetAlive(receivedEnemyAlive != 0);
             }
-            else if (gameState == 1)
-            {
-                wchar_t timerStr[100];
-                wsprintfW(timerStr, L"TIME: %d", (int)gameTimer);
-                RenderText(hWnd, nullptr, timerStr, 30, 28, RGB(255, 255, 255));
-            }
-            else if (gameState == 2)
-            {
-                RenderText(hWnd, nullptr, L"GAME CLEAR !!", 200, 55, RGB(255, 255, 255));
-                RenderText(hWnd, nullptr, L"Press [ SPACE ] to Return Title", 350, 22, RGB(240, 240, 240));
-            }
-            else if (gameState == 3)
-            {
-                RenderText(hWnd, nullptr, L"GAME OVER", 200, 60, RGB(255, 50, 50));
-                RenderText(hWnd, nullptr, L"TIME UP...", 280, 24, RGB(200, 200, 200));
-                RenderText(hWnd, nullptr, L"Press [ SPACE ] to Retry", 380, 22, RGB(240, 240, 240));
-            }
-            graphics.EndRender();
         }
+
+        // ====================================================
+        // 4. ホスト：ゲームシミュレーションを実行
+        // ====================================================
+        if (isHost)
+        {
+            GamePhase phase = gameSession.GetState().phase;
+
+            // ホストだけがゲームを開始できる
+            if (phase == GamePhase::Waiting &&
+                GetForegroundWindow() == hWnd &&
+                (GetAsyncKeyState(VK_RETURN) & 0x8000))
+            {
+                gameSession.Start(GAME_TIME_LIMIT);
+                phase = GamePhase::Playing;
+            }
+
+            if (phase == GamePhase::Playing)
+            {
+                // Player A：ホスト自身の入力
+                player->Update(
+                    deltaTime,
+                    GetForegroundWindow() == hWnd
+                );
+
+                // Player B：クライアントから届いた入力
+                remotePlayer->UpdateFromInput(
+                    deltaTime,
+                    remoteInputMask
+                );
+
+                // 今回は既存AIを維持。次回、A/B両方から逃げるAIに改良する。
+                enemy->Update(
+                    deltaTime,
+                    player->GetPosX(),
+                    player->GetPosY()
+                );
+            }
+
+            // ホストがゲーム状態・衝突・タイマーを更新
+            gameSession.Update(
+                deltaTime,
+                *player,
+                *remotePlayer,
+                *enemy
+            );
+
+            // 終了後のリトライはホストだけが実行
+            const GamePhase updatedPhase = gameSession.GetState().phase;
+            if (IsTerminalPhase(updatedPhase) &&
+                GetForegroundWindow() == hWnd &&
+                (GetAsyncKeyState(VK_SPACE) & 0x8000))
+            {
+                player->SetPosition(localStartX, 0.0f);
+                remotePlayer->SetPosition(remoteStartX, 0.0f);
+                enemy = std::make_unique<Enemy>();
+
+                remoteInputMask = 0;
+                remoteInputAge = REMOTE_INPUT_TIMEOUT + 1.0f;
+
+                gameSession.Reset(GAME_TIME_LIMIT);
+            }
+
+            const GameState& state = gameSession.GetState();
+            currentPhase = state.phase;
+            displayedRemainingTime = state.remainingTime;
+            displayedWinnerId = state.winnerPlayerId;
+        }
+
+        // ====================================================
+        // 5. ホスト：最新GameStateをクライアントへ送信
+        // ====================================================
+        if (isHost && hasRemoteAddress && networkSendTimer >= NETWORK_SEND_INTERVAL)
+        {
+            const GameState& state = gameSession.GetState();
+
+            char packetBuffer[256]{};
+            const int written = std::snprintf(
+                packetBuffer,
+                sizeof(packetBuffer),
+                "STATE,%u,%d,%.3f,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",
+                static_cast<unsigned int>(outgoingStateSequence),
+                static_cast<int>(state.phase),
+                state.remainingTime,
+                state.winnerPlayerId,
+                state.enemyAlive ? 1 : 0,
+                state.playerAX,
+                state.playerAY,
+                state.playerBX,
+                state.playerBY,
+                state.enemyX,
+                state.enemyY
+            );
+
+            if (written > 0 && written < static_cast<int>(sizeof(packetBuffer)))
+            {
+                if (udpSocket.SendTo(
+                    std::string(packetBuffer, static_cast<size_t>(written)),
+                    remoteAddress))
+                {
+                    ++outgoingStateSequence;
+                }
+                else
+                {
+                    OutputDebugStringA("UDP: STATE send failed.\n");
+                }
+            }
+        }
+
+        if (networkSendTimer >= NETWORK_SEND_INTERVAL)
+        {
+            networkSendTimer = 0.0f;
+        }
+
+        // ====================================================
+        // 6. クライアント：受信した座標を補間
+        // ====================================================
+        if (!isHost && hasServerSnapshot)
+        {
+            player->UpdateInterpolation(deltaTime);
+            remotePlayer->UpdateInterpolation(deltaTime);
+        }
+
+        // ====================================================
+        // 7. 描画
+        // ====================================================
+        float clearColor[4]{};
+
+        switch (currentPhase)
+        {
+        case GamePhase::Waiting:
+            clearColor[0] = 0.05f;
+            clearColor[1] = 0.10f;
+            clearColor[2] = 0.20f;
+            clearColor[3] = 1.0f;
+            break;
+
+        case GamePhase::Playing:
+            clearColor[0] = 0.10f;
+            clearColor[1] = 0.40f;
+            clearColor[2] = 0.70f;
+            clearColor[3] = 1.0f;
+            break;
+
+        case GamePhase::PlayerAwon:
+        case GamePhase::PlayerBWon:
+            clearColor[0] = 0.90f;
+            clearColor[1] = 0.60f;
+            clearColor[2] = 0.10f;
+            clearColor[3] = 1.0f;
+            break;
+
+        case GamePhase::Draw:
+            clearColor[0] = 0.20f;
+            clearColor[1] = 0.20f;
+            clearColor[2] = 0.20f;
+            clearColor[3] = 1.0f;
+            break;
+
+        case GamePhase::TimeUp:
+        default:
+            clearColor[0] = 0.40f;
+            clearColor[1] = 0.05f;
+            clearColor[2] = 0.05f;
+            clearColor[3] = 1.0f;
+            break;
+        }
+
+        graphics.BeginRender(clearColor);
+
+        // 待機中以外は3Dオブジェクトを描画
+        if (currentPhase != GamePhase::Waiting)
+        {
+            ConstantBufferData constantBuffer{};
+
+            XMVECTOR eye = XMVectorSet(0.0f, 2.0f, -4.0f, 0.0f);
+            XMVECTOR at = XMVectorSet(0.0f, 0.0f, 0.0f, 0.0f);
+            XMVECTOR up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
+
+            constantBuffer.mView = XMMatrixTranspose(XMMatrixLookAtLH(eye, at, up));
+            constantBuffer.mProjection = XMMatrixTranspose(
+                XMMatrixPerspectiveFovLH(
+                    XM_PIDIV4,
+                    SCREEN_WIDTH / static_cast<float>(SCREEN_HEIGHT),
+                    0.1f,
+                    100.0f
+                )
+            );
+
+            context->IASetInputLayout(g_pVertexLayout);
+            context->VSSetShader(g_pVertexShader, nullptr, 0);
+
+            ID3D11Buffer* constantBufferPtr = graphics.GetConstantBuffer();
+            context->VSSetConstantBuffers(0, 1, &constantBufferPtr);
+            context->PSSetSamplers(0, 1, &g_pSamplerState);
+
+            const UINT stride = sizeof(SimpleVertex);
+            const UINT offset = 0;
+            context->IASetVertexBuffers(0, 1, &g_pVertexBuffer, &stride, &offset);
+            context->IASetIndexBuffer(g_pIndexBuffer, DXGI_FORMAT_R16_UINT, 0);
+            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+            const bool useMonochrome = (currentPhase == GamePhase::TimeUp);
+
+            // Player A / ローカルPlayer
+            context->PSSetShader(
+                useMonochrome ? g_pPixelShaderMono : g_pPixelShader,
+                nullptr,
+                0
+            );
+            context->PSSetShaderResources(0, 1, &g_pTextureRV);
+
+            constantBuffer.mWorld = XMMatrixTranspose(player->GetWorldMatrix(animationTime));
+            constantBuffer.mView = XMMatrixTranspose(XMMatrixLookAtLH(eye, at, up));
+            constantBuffer.mProjection = XMMatrixTranspose(
+                XMMatrixPerspectiveFovLH(XM_PIDIV4, SCREEN_WIDTH / static_cast<float>(SCREEN_HEIGHT), 0.1f, 100.0f)
+            );
+            context->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &constantBuffer, 0, 0);
+            context->DrawIndexed(36, 0, 0);
+
+            // Player B / RemotePlayer
+            if (isHost || hasServerSnapshot)
+            {
+                context->PSSetShader(
+                    useMonochrome ? g_pPixelShaderMono : g_pPixelShader,
+                    nullptr,
+                    0
+                );
+                context->PSSetShaderResources(0, 1, &g_pTextureRV);
+
+                constantBuffer.mWorld = XMMatrixTranspose(remotePlayer->GetWorldMatrix(animationTime));
+                context->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &constantBuffer, 0, 0);
+                context->DrawIndexed(36, 0, 0);
+            }
+
+            // Enemy
+            if (enemy->IsAlive())
+            {
+                context->PSSetShader(
+                    useMonochrome ? g_pPixelShaderMono : g_pPixelShaderEnemy,
+                    nullptr,
+                    0
+                );
+                context->PSSetShaderResources(0, 1, &g_pTextureEnemyRV);
+
+                constantBuffer.mWorld = XMMatrixTranspose(enemy->GetWorldMatrix(animationTime));
+                context->UpdateSubresource(graphics.GetConstantBuffer(), 0, nullptr, &constantBuffer, 0, 0);
+                context->DrawIndexed(36, 0, 0);
+            }
+        }
+
+        // ====================================================
+        // 8. UIテキスト
+        // ====================================================
+        if (currentPhase == GamePhase::Waiting)
+        {
+            RenderText(hWnd, L"ENEMY CHASE", 180, 50, RGB(255, 255, 255));
+
+            if (isHost)
+            {
+                RenderText(hWnd, L"Press [ ENTER ] to Start", 320, 24, RGB(200, 200, 200));
+            }
+            else
+            {
+                RenderText(hWnd, L"WAITING FOR HOST...", 320, 24, RGB(200, 200, 200));
+            }
+        }
+        else if (currentPhase == GamePhase::Playing)
+        {
+            wchar_t timerText[100]{};
+            swprintf_s(timerText, L"TIME: %d", static_cast<int>(displayedRemainingTime));
+            RenderText(hWnd, timerText, 30, 28, RGB(255, 255, 255));
+        }
+        else if (currentPhase == GamePhase::PlayerAwon || currentPhase == GamePhase::PlayerBWon)
+        {
+            const int localPlayerId = isHost ? 1 : 2;
+            const bool localPlayerWon = (displayedWinnerId == localPlayerId);
+
+            RenderText(
+                hWnd,
+                localPlayerWon ? L"YOU WIN !!" : L"YOU LOSE",
+                200,
+                55,
+                RGB(255, 255, 255)
+            );
+
+            if (isHost)
+            {
+                RenderText(hWnd, L"Press [ SPACE ] to Restart", 350, 22, RGB(240, 240, 240));
+            }
+            else
+            {
+                RenderText(hWnd, L"Waiting for Host...", 350, 22, RGB(240, 240, 240));
+            }
+        }
+        else if (currentPhase == GamePhase::Draw)
+        {
+            RenderText(hWnd, L"DRAW !!", 200, 55, RGB(255, 255, 255));
+            RenderText(hWnd, L"Both Players Reached Enemy", 280, 24, RGB(220, 220, 220));
+
+            if (isHost)
+            {
+                RenderText(hWnd, L"Press [ SPACE ] to Restart", 360, 22, RGB(240, 240, 240));
+            }
+            else
+            {
+                RenderText(hWnd, L"Waiting for Host...", 360, 22, RGB(240, 240, 240));
+            }
+        }
+        else if (currentPhase == GamePhase::TimeUp)
+        {
+            RenderText(hWnd, L"GAME OVER", 200, 60, RGB(255, 50, 50));
+            RenderText(hWnd, L"TIME UP...", 280, 24, RGB(200, 200, 200));
+
+            if (isHost)
+            {
+                RenderText(hWnd, L"Press [ SPACE ] to Retry", 380, 22, RGB(240, 240, 240));
+            }
+            else
+            {
+                RenderText(hWnd, L"Waiting for Host...", 380, 22, RGB(240, 240, 240));
+            }
+        }
+
+        graphics.EndRender();
     }
 
+    // ----------------------------------------------------
+    // 終了処理：ソケットを閉じてからWinsockを終了
+    // ----------------------------------------------------
     tcpClient.Disconnect();
     tcpServer.Shutdown();
     udpSocket.Close();
-    networkManager.Shutdown();
 
     if (!networkManager.Shutdown())
     {
-        MessageBoxW(
-            nullptr,
-            L"Winsock shutdown failed.",
-            L"Network Error",
-            MB_OK | MB_ICONERROR
+        wchar_t message[128]{};
+        swprintf_s(
+            message,
+            L"Winsock shutdown failed. Error: %d",
+            networkManager.GetLastErrorCode()
         );
+        MessageBoxW(nullptr, message, L"Network Error", MB_OK | MB_ICONERROR);
     }
 
-    // 終了時解放
-    if (g_pSamplerState)     g_pSamplerState->Release();
-    if (g_pTextureEnemyRV)   g_pTextureEnemyRV->Release();
-    if (g_pTextureRV)        g_pTextureRV->Release();
-    if (g_pIndexBuffer)      g_pIndexBuffer->Release();
-    if (g_pVertexBuffer)     g_pVertexBuffer->Release();
-    if (g_pVertexLayout)     g_pVertexLayout->Release();
-    if (g_pVertexShader)     g_pVertexShader->Release();
-    if (g_pPixelShaderMono)  g_pPixelShaderMono->Release();  
-    if (g_pPixelShaderEnemy) g_pPixelShaderEnemy->Release();
-    if (g_pPixelShader)      g_pPixelShader->Release();
-
-    CoUninitialize();
-    return (int)msg.wParam;
+    return static_cast<int>(msg.wParam);
 }

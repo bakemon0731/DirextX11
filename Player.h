@@ -3,6 +3,14 @@
 #include <d3d11.h>
 #include <directxmath.h>
 
+enum PlayerInputFlags : unsigned int
+{
+    PlayerInputLeft = 1u << 0,
+    PlayerInputRight = 1u << 1,
+    PlayerInputUp = 1u << 2,
+    PlayerInputDown = 1u << 3
+};
+
 class Player
 {
 public:
@@ -28,8 +36,14 @@ public:
     // ワールド行列を取得
     DirectX::XMMATRIX GetWorldMatrix(float t);
 
-    float GetPosX() { return m_posX; }
-    float GetPosY() { return m_posY; }
+    float GetPosX() const { return m_posX; }
+    float GetPosY() const { return m_posY; }
+
+    // キーボード入力を取得
+    unsigned int GetInputMask(bool acceptInput) const;
+
+    // 受け取った入力情報で移動
+    void UpdateFromInput(float deltaTime,unsigned int inputMask);
 
 private:
     // 現在の座標
