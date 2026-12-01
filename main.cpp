@@ -42,6 +42,7 @@ namespace
     constexpr float GAME_TIME_LIMIT = 60.0f;
     constexpr float NETWORK_SEND_INTERVAL = 0.05f;
     constexpr float REMOTE_INPUT_TIMEOUT = 0.25f;
+    constexpr float PEER_TIMEOUT_SECONDS = 1.5f;
 
     ID3D11VertexShader* g_pVertexShader = nullptr;
     ID3D11PixelShader* g_pPixelShader = nullptr;
@@ -151,7 +152,7 @@ namespace
             CLIP_DEFAULT_PRECIS,
             DEFAULT_QUALITY,
             DEFAULT_PITCH | FF_DONTCARE,
-            L"Arial"
+            L"Yu Gothic UI"
         );
 
         HFONT hOldFont = nullptr;
@@ -323,10 +324,12 @@ namespace
         {
             if (pError)
             {
-                MessageBoxA(
+                OutputDebugStringA("Shader compile error:\n");
+                OutputDebugStringA(static_cast<const char*>(pError->GetBufferPointer()));
+                MessageBoxW(
                     nullptr,
-                    static_cast<const char*>(pError->GetBufferPointer()),
-                    "Shader compile error",
+                    L"シェーダーのコンパイルに失敗しました。\n詳細はVisual Studioの出力ウィンドウを確認してください。",
+                    L"シェーダーコンパイルエラー",
                     MB_OK | MB_ICONERROR
                 );
                 pError->Release();
@@ -335,7 +338,7 @@ namespace
             {
                 std::wstring message =
                     L"Shader.hlsl が見つかりません。\n次のフォルダを確認してください:\n" + exePath;
-                MessageBoxW(nullptr, message.c_str(), L"Shader Error", MB_OK | MB_ICONERROR);
+                MessageBoxW(nullptr, message.c_str(), L"シェーダーエラー", MB_OK | MB_ICONERROR);
             }
 
             return false;
@@ -525,8 +528,8 @@ int WINAPI WinMain(
     {
         MessageBoxW(
             nullptr,
-            L"COM initialization failed.",
-            L"Initialization Error",
+            L"COMの初期化に失敗しました。",
+            L"初期化エラー",
             MB_OK | MB_ICONERROR
         );
         return 0;
@@ -547,11 +550,11 @@ int WINAPI WinMain(
         wchar_t message[128]{};
         swprintf_s(
             message,
-            L"Winsock initialization failed. Error: %d",
+            L"Winsockの初期化に失敗しました。エラーコード: %d",
             networkManager.GetLastErrorCode()
         );
 
-        MessageBoxW(nullptr, message, L"Network Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, message, L"ネットワークエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -564,7 +567,7 @@ int WINAPI WinMain(
         L"はい：ホスト\n"
         L"いいえ：クライアント\n"
         L"キャンセル：終了",
-        L"Enemy Chase - Network Setup",
+        L"エネミーチェイス - 接続設定",
         MB_YESNOCANCEL | MB_ICONQUESTION
     );
 
@@ -585,17 +588,17 @@ int WINAPI WinMain(
             wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"Server Start Failed. Error: %d",
+                L"サーバーの起動に失敗しました。エラーコード: %d",
                 tcpServer.GetLastErrorCode()
             );
-            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, message, L"TCPエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
 
         MessageBoxW(
             nullptr,
             L"TCPサーバーを起動しました。\nクライアントの接続を待っています。",
-            L"TCP Server",
+            L"TCPサーバー",
             MB_OK | MB_ICONINFORMATION
         );
 
@@ -604,17 +607,17 @@ int WINAPI WinMain(
             wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"Client Accept Failed. Error: %d",
+                L"クライアントの接続受付に失敗しました。エラーコード: %d",
                 tcpServer.GetLastErrorCode()
             );
-            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, message, L"TCPエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
 
         MessageBoxW(
             nullptr,
             L"クライアントとのTCP接続に成功しました。",
-            L"TCP Server",
+            L"TCPサーバー",
             MB_OK | MB_ICONINFORMATION
         );
 
@@ -624,17 +627,17 @@ int WINAPI WinMain(
             wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"TCP Receive Failed. Error: %d",
+                L"TCPメッセージの受信に失敗しました。エラーコード: %d",
                 tcpServer.GetLastErrorCode()
             );
-            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, message, L"TCPエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
 
-        MessageBoxA(
+        MessageBoxW(
             nullptr,
-            receivedMessage.c_str(),
-            "TCP Message From Client",
+            L"クライアントから接続確認メッセージを受信しました。",
+            L"TCP通信確認",
             MB_OK | MB_ICONINFORMATION
         );
 
@@ -643,10 +646,10 @@ int WINAPI WinMain(
             wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"TCP Send Failed. Error: %d",
+                L"TCPメッセージの送信に失敗しました。エラーコード: %d",
                 tcpServer.GetLastErrorCode()
             );
-            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, message, L"TCPエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
     }
@@ -657,17 +660,17 @@ int WINAPI WinMain(
             wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"Connection Failed. Error: %d",
+                L"ホストへの接続に失敗しました。エラーコード: %d",
                 tcpClient.GetLastErrorCode()
             );
-            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, message, L"TCPエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
 
         MessageBoxW(
             nullptr,
             L"ホストとのTCP接続に成功しました。",
-            L"TCP Client",
+            L"TCPクライアント",
             MB_OK | MB_ICONINFORMATION
         );
 
@@ -676,10 +679,10 @@ int WINAPI WinMain(
             wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"TCP Send Failed. Error: %d",
+                L"TCPメッセージの送信に失敗しました。エラーコード: %d",
                 tcpClient.GetLastErrorCode()
             );
-            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, message, L"TCPエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
 
@@ -689,17 +692,17 @@ int WINAPI WinMain(
             wchar_t message[128]{};
             swprintf_s(
                 message,
-                L"TCP Receive Failed. Error: %d",
+                L"TCPメッセージの受信に失敗しました。エラーコード: %d",
                 tcpClient.GetLastErrorCode()
             );
-            MessageBoxW(nullptr, message, L"TCP Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(nullptr, message, L"TCPエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
 
-        MessageBoxA(
+        MessageBoxW(
             nullptr,
-            receivedMessage.c_str(),
-            "TCP Message From Server",
+            L"ホストから接続確認メッセージを受信しました。",
+            L"TCP通信確認",
             MB_OK | MB_ICONINFORMATION
         );
     }
@@ -712,10 +715,10 @@ int WINAPI WinMain(
         wchar_t message[128]{};
         swprintf_s(
             message,
-            L"UDP Socket Open Failed. Error: %d",
+            L"UDPソケットを開けませんでした。エラーコード: %d",
             udpSocket.GetLastErrorCode()
         );
-        MessageBoxW(nullptr, message, L"UDP Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, message, L"UDPエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -724,10 +727,10 @@ int WINAPI WinMain(
         wchar_t message[128]{};
         swprintf_s(
             message,
-            L"UDP Bind Failed. Error: %d",
+            L"UDPポートの設定に失敗しました。エラーコード: %d",
             udpSocket.GetLastErrorCode()
         );
-        MessageBoxW(nullptr, message, L"UDP Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, message, L"UDPエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -736,10 +739,10 @@ int WINAPI WinMain(
         wchar_t message[128]{};
         swprintf_s(
             message,
-            L"UDP Non-blocking Setup Failed. Error: %d",
+            L"UDPのノンブロッキング設定に失敗しました。エラーコード: %d",
             udpSocket.GetLastErrorCode()
         );
-        MessageBoxW(nullptr, message, L"UDP Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, message, L"UDPエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -761,8 +764,8 @@ int WINAPI WinMain(
         if (errorCode != ERROR_CLASS_ALREADY_EXISTS)
         {
             wchar_t message[128]{};
-            swprintf_s(message, L"RegisterClassExW Failed. Error: %lu", errorCode);
-            MessageBoxW(nullptr, message, L"Window Error", MB_OK | MB_ICONERROR);
+            swprintf_s(message, L"ウィンドウクラスの登録に失敗しました。エラーコード: %lu", errorCode);
+            MessageBoxW(nullptr, message, L"ウィンドウエラー", MB_OK | MB_ICONERROR);
             return 0;
         }
     }
@@ -773,7 +776,7 @@ int WINAPI WinMain(
     HWND hWnd = CreateWindowExW(
         0,
         L"DX11Class",
-        L"Enemy Chase - Host",
+        L"エネミーチェイス - ホスト",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
@@ -788,12 +791,17 @@ int WINAPI WinMain(
     if (!hWnd)
     {
         wchar_t message[128]{};
-        swprintf_s(message, L"CreateWindowExW Failed. Error: %lu", GetLastError());
-        MessageBoxW(nullptr, message, L"Window Error", MB_OK | MB_ICONERROR);
+        swprintf_s(message, L"ウィンドウの作成に失敗しました。エラーコード: %lu", GetLastError());
+        MessageBoxW(nullptr, message, L"ウィンドウエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
-    SetWindowTextW(hWnd, isHost ? L"Enemy Chase - Host (Player A)" : L"Enemy Chase - Client (Player B)");
+    SetWindowTextW(
+        hWnd,
+        isHost
+        ? L"エネミーチェイス - ホスト（プレイヤーA）"
+        : L"エネミーチェイス - クライアント（プレイヤーB）"
+    );
     ShowWindow(hWnd, nCmdShow);
     UpdateWindow(hWnd);
 
@@ -803,7 +811,7 @@ int WINAPI WinMain(
     Graphics graphics;
     if (!graphics.Initialize(hWnd, SCREEN_WIDTH, SCREEN_HEIGHT))
     {
-        MessageBoxW(nullptr, L"Graphics::Initialize に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"グラフィックスの初期化に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -826,7 +834,7 @@ int WINAPI WinMain(
 
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"CreateVertexShader に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"頂点シェーダーの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         pVSBlob->Release();
         return 0;
     }
@@ -849,7 +857,7 @@ int WINAPI WinMain(
 
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"CreateInputLayout に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"入力レイアウトの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -870,7 +878,7 @@ int WINAPI WinMain(
 
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"CreatePixelShader に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"ピクセルシェーダーの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -891,7 +899,7 @@ int WINAPI WinMain(
 
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"CreatePixelShader(Enemy) に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"敵用ピクセルシェーダーの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -912,7 +920,7 @@ int WINAPI WinMain(
 
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"CreatePixelShader(Mono) に失敗しました。", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"モノクロ用ピクセルシェーダーの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -940,7 +948,7 @@ int WINAPI WinMain(
     hr = device->CreateBuffer(&vertexBufferDesc, &vertexData, &g_pVertexBuffer);
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"Vertex buffer creation failed.", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"頂点バッファの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -961,7 +969,7 @@ int WINAPI WinMain(
     hr = device->CreateBuffer(&indexBufferDesc, &indexData, &g_pIndexBuffer);
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"Index buffer creation failed.", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"インデックスバッファの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -970,13 +978,13 @@ int WINAPI WinMain(
     // ----------------------------------------------------
     if (!LoadTextureFromFile(device, L"texture.png", &g_pTextureRV))
     {
-        MessageBoxW(nullptr, L"texture.png の読み込みに失敗しました。EXEと同じフォルダを確認してください。", L"Texture Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"texture.png の読み込みに失敗しました。EXEと同じフォルダを確認してください。", L"テクスチャエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
     if (!LoadTextureFromFile(device, L"texture_enemy.png", &g_pTextureEnemyRV))
     {
-        MessageBoxW(nullptr, L"texture_enemy.png の読み込みに失敗しました。EXEと同じフォルダを確認してください。", L"Texture Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"texture_enemy.png の読み込みに失敗しました。EXEと同じフォルダを確認してください。", L"テクスチャエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -989,7 +997,7 @@ int WINAPI WinMain(
     hr = device->CreateSamplerState(&samplerDesc, &g_pSamplerState);
     if (FAILED(hr))
     {
-        MessageBoxW(nullptr, L"Sampler state creation failed.", L"DirectX Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"サンプラーステートの作成に失敗しました。", L"DirectXエラー", MB_OK | MB_ICONERROR);
         return 0;
     }
 
@@ -1027,6 +1035,16 @@ int WINAPI WinMain(
     uint32_t lastInputSequence = 0;
     bool hasInputSequence = false;
     float remoteInputAge = REMOTE_INPUT_TIMEOUT + 1.0f;
+
+    // 通信相手から最後に有効なパケットを受信してからの経過時間
+    float remotePacketAge = 0.0f;
+    float serverStateAge = 0.0f;
+
+    // ホスト側の接続状態
+    bool clientDisconnected = false;
+
+    // クライアント側の接続状態
+    bool hostConnectionLost = false;
 
     // ホストが送信するSTATEの通し番号
     uint32_t outgoingStateSequence = 0;
@@ -1072,14 +1090,58 @@ int WINAPI WinMain(
         networkSendTimer += deltaTime;
 
         // ====================================================
-        // 1. ホスト側：入力タイムアウトを更新
+        // 1. 接続相手からのパケット受信タイムアウトを更新
         // ====================================================
         if (isHost)
         {
+            if (hasRemoteAddress)
+            {
+                remotePacketAge += deltaTime;
+            }
+
+            // 入力タイムアウト：操作が途切れたら入力だけを解除
             remoteInputAge += deltaTime;
             if (remoteInputAge > REMOTE_INPUT_TIMEOUT)
             {
                 remoteInputMask = 0;
+            }
+
+            // 接続タイムアウト：一定時間パケットがなければ切断と判断
+            if (hasRemoteAddress &&
+                remotePacketAge > PEER_TIMEOUT_SECONDS)
+            {
+                hasRemoteAddress = false;
+                remoteAddress = sockaddr_in{};
+                remotePacketAge = 0.0f;
+
+                // 古い入力・シーケンス情報を破棄
+                remoteInputMask = 0;
+                remoteInputAge = REMOTE_INPUT_TIMEOUT + 1.0f;
+                hasInputSequence = false;
+
+                clientDisconnected = true;
+
+                // 対戦を安全な待機状態へ戻す
+                player->SetPosition(localStartX, 0.0f);
+                remotePlayer->SetPosition(remoteStartX, 0.0f);
+                enemy = std::make_unique<Enemy>();
+                gameSession.Reset(GAME_TIME_LIMIT);
+
+                currentPhase = GamePhase::Waiting;
+                displayedRemainingTime = GAME_TIME_LIMIT;
+                displayedWinnerId = 0;
+
+                OutputDebugStringA("Network: Client disconnected (heartbeat timeout).\n");
+            }
+        }
+        else if (hasServerSnapshot)
+        {
+            serverStateAge += deltaTime;
+
+            // ホストからSTATEが一定時間届かなければ接続喪失
+            if (serverStateAge > PEER_TIMEOUT_SECONDS)
+            {
+                hostConnectionLost = true;
             }
         }
 
@@ -1090,7 +1152,9 @@ int WINAPI WinMain(
         {
             unsigned int inputMask = 0;
 
-            if (currentPhase == GamePhase::Playing && GetForegroundWindow() == hWnd)
+            if (!hostConnectionLost &&
+                currentPhase == GamePhase::Playing &&
+                GetForegroundWindow() == hWnd)
             {
                 inputMask = player->GetInputMask(true);
             }
@@ -1184,8 +1248,11 @@ int WINAPI WinMain(
                 {
                     remoteInputMask = receivedInputMask;
                     remoteInputAge = 0.0f;
+                    remotePacketAge = 0.0f;
                     lastInputSequence = receivedSequence;
                     hasInputSequence = true;
+
+                    clientDisconnected = false;
                 }
             }
             // ------------------------------------------------
@@ -1265,6 +1332,10 @@ int WINAPI WinMain(
                 lastServerStateSequence = receivedSequence;
                 hasServerStateSequence = true;
 
+                // 正常なSTATEを受信できたので接続状態を回復
+                serverStateAge = 0.0f;
+                hostConnectionLost = false;
+
                 currentPhase = static_cast<GamePhase>(receivedPhase);
                 displayedRemainingTime = receivedRemainingTime;
                 displayedWinnerId = receivedWinner;
@@ -1305,6 +1376,7 @@ int WINAPI WinMain(
 
             // ホストだけがゲームを開始できる
             if (phase == GamePhase::Waiting &&
+                hasRemoteAddress &&
                 GetForegroundWindow() == hWnd &&
                 (GetAsyncKeyState(VK_RETURN) & 0x8000))
             {
@@ -1360,6 +1432,7 @@ int WINAPI WinMain(
 
                 remoteInputMask = 0;
                 remoteInputAge = REMOTE_INPUT_TIMEOUT + 1.0f;
+                remotePacketAge = 0.0f;
 
                 gameSession.Reset(GAME_TIME_LIMIT);
             }
@@ -1557,10 +1630,10 @@ int WINAPI WinMain(
                 isHost ? remotePlayer.get() : player.get();
 
             const wchar_t* playerAText =
-                isHost ? L"PLAYER A (YOU)" : L"PLAYER A";
+                isHost ? L"プレイヤーA（操作中）" : L"プレイヤーA";
 
             const wchar_t* playerBText =
-                isHost ? L"PLAYER B" : L"PLAYER B (YOU)";
+                isHost ? L"プレイヤーB" : L"プレイヤーB（操作中）";
 
             // プレイヤーキューブの少し上に名前を表示
             RenderWorldLabel(
@@ -1592,7 +1665,7 @@ int WINAPI WinMain(
             {
                 RenderWorldLabel(
                     hWnd,
-                    L"ENEMY",
+                    L"敵",
                     enemy->GetPosX(),
                     enemy->GetPosY() + 0.43f,
                     0.0f,
@@ -1607,23 +1680,41 @@ int WINAPI WinMain(
         // ====================================================
         // 8. UIテキスト
         // ====================================================
-        if (currentPhase == GamePhase::Waiting)
+        if (!isHost && hostConnectionLost)
         {
-            RenderText(hWnd, L"ENEMY CHASE", 180, 50, RGB(255, 255, 255));
+            RenderText(hWnd, L"ホストとの接続が切れました", 180, 55, RGB(255, 100, 100));
+            RenderText(hWnd, L"ホストからの通信が1.5秒間ありません", 290, 24, RGB(220, 220, 220));
+            RenderText(hWnd, L"再接続するには両方のアプリを再起動してください", 330, 20, RGB(180, 180, 180));
+        }
+        else if (currentPhase == GamePhase::Waiting)
+        {
+            RenderText(hWnd, L"エネミーチェイス", 180, 50, RGB(255, 255, 255));
 
             if (isHost)
             {
-                RenderText(hWnd, L"Press [ ENTER ] to Start", 320, 24, RGB(200, 200, 200));
+                if (hasRemoteAddress)
+                {
+                    RenderText(hWnd, L"Enterキーでゲーム開始", 320, 24, RGB(200, 200, 200));
+                }
+                else if (clientDisconnected)
+                {
+                    RenderText(hWnd, L"クライアントとの接続が切れました", 320, 24, RGB(255, 100, 100));
+                    RenderText(hWnd, L"クライアントの再接続を待っています...", 350, 20, RGB(180, 180, 180));
+                }
+                else
+                {
+                    RenderText(hWnd, L"プレイヤーBの接続待ち...", 320, 24, RGB(200, 200, 200));
+                }
             }
             else
             {
-                RenderText(hWnd, L"WAITING FOR HOST...", 320, 24, RGB(200, 200, 200));
+                RenderText(hWnd, L"ホストの接続待ち...", 320, 24, RGB(200, 200, 200));
             }
         }
         else if (currentPhase == GamePhase::Playing)
         {
             wchar_t timerText[100]{};
-            swprintf_s(timerText, L"TIME: %d", static_cast<int>(displayedRemainingTime));
+            swprintf_s(timerText, L"残り時間：%d秒", static_cast<int>(displayedRemainingTime));
             RenderText(hWnd, timerText, 30, 28, RGB(255, 255, 255));
         }
         else if (currentPhase == GamePhase::PlayerAwon || currentPhase == GamePhase::PlayerBWon)
@@ -1633,7 +1724,7 @@ int WINAPI WinMain(
 
             RenderText(
                 hWnd,
-                localPlayerWon ? L"YOU WIN !!" : L"YOU LOSE",
+                localPlayerWon ? L"あなたの勝ち！" : L"あなたの負け",
                 200,
                 55,
                 RGB(255, 255, 255)
@@ -1641,39 +1732,39 @@ int WINAPI WinMain(
 
             if (isHost)
             {
-                RenderText(hWnd, L"Press [ SPACE ] to Restart", 350, 22, RGB(240, 240, 240));
+                RenderText(hWnd, L"Spaceキーで再戦", 350, 22, RGB(240, 240, 240));
             }
             else
             {
-                RenderText(hWnd, L"Waiting for Host...", 350, 22, RGB(240, 240, 240));
+                RenderText(hWnd, L"ホストの再戦開始を待っています...", 350, 22, RGB(240, 240, 240));
             }
         }
         else if (currentPhase == GamePhase::Draw)
         {
-            RenderText(hWnd, L"DRAW !!", 200, 55, RGB(255, 255, 255));
-            RenderText(hWnd, L"Both Players Reached Enemy", 280, 24, RGB(220, 220, 220));
+            RenderText(hWnd, L"引き分け！", 200, 55, RGB(255, 255, 255));
+            RenderText(hWnd, L"2人が同時に敵に接触しました", 280, 24, RGB(220, 220, 220));
 
             if (isHost)
             {
-                RenderText(hWnd, L"Press [ SPACE ] to Restart", 360, 22, RGB(240, 240, 240));
+                RenderText(hWnd, L"Spaceキーで再戦", 360, 22, RGB(240, 240, 240));
             }
             else
             {
-                RenderText(hWnd, L"Waiting for Host...", 360, 22, RGB(240, 240, 240));
+                RenderText(hWnd, L"ホストの再戦開始を待っています...", 360, 22, RGB(240, 240, 240));
             }
         }
         else if (currentPhase == GamePhase::TimeUp)
         {
-            RenderText(hWnd, L"GAME OVER", 200, 60, RGB(255, 50, 50));
-            RenderText(hWnd, L"TIME UP...", 280, 24, RGB(200, 200, 200));
+            RenderText(hWnd, L"ゲームオーバー", 200, 60, RGB(255, 50, 50));
+            RenderText(hWnd, L"制限時間終了", 280, 24, RGB(200, 200, 200));
 
             if (isHost)
             {
-                RenderText(hWnd, L"Press [ SPACE ] to Retry", 380, 22, RGB(240, 240, 240));
+                RenderText(hWnd, L"Spaceキーで再挑戦", 380, 22, RGB(240, 240, 240));
             }
             else
             {
-                RenderText(hWnd, L"Waiting for Host...", 380, 22, RGB(240, 240, 240));
+                RenderText(hWnd, L"ホストの再戦開始を待っています...", 380, 22, RGB(240, 240, 240));
             }
         }
 
@@ -1692,10 +1783,10 @@ int WINAPI WinMain(
         wchar_t message[128]{};
         swprintf_s(
             message,
-            L"Winsock shutdown failed. Error: %d",
+            L"Winsockの終了処理に失敗しました。エラーコード: %d",
             networkManager.GetLastErrorCode()
         );
-        MessageBoxW(nullptr, message, L"Network Error", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, message, L"ネットワークエラー", MB_OK | MB_ICONERROR);
     }
 
     return static_cast<int>(msg.wParam);
