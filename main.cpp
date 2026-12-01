@@ -1232,11 +1232,17 @@ int WINAPI WinMain(
                     remoteInputMask
                 );
 
-                // 今回は既存AIを維持。次回、A/B両方から逃げるAIに改良する。
+                // Player AとPlayer Bの両方の位置を敵AIに渡す
                 enemy->Update(
                     deltaTime,
+
+                    // Player A（ホスト）
                     player->GetPosX(),
-                    player->GetPosY()
+                    player->GetPosY(),
+
+                    // Player B（クライアント）
+                    remotePlayer->GetPosX(),
+                    remotePlayer->GetPosY()
                 );
             }
 

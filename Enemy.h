@@ -1,6 +1,9 @@
-﻿#pragma once
+﻿
+#pragma once
+
 #include <d3d11.h>
 #include <directxmath.h>
+#include <random>
 
 class Enemy
 {
@@ -8,14 +11,21 @@ public:
     Enemy();
     ~Enemy();
 
-    // プレイヤーの座標を受け取るように引数を追加
-    void Update(float deltatime, float playerX, float playerY);
+    // 2人のプレイヤーの位置を受け取って敵AIを更新
+    void Update(
+        float deltaTime,
+        float playerAX,
+        float playerAY,
+        float playerBX,
+        float playerBY
+    );
+
     DirectX::XMMATRIX GetWorldMatrix(float t);
 
     float GetPosX() const { return m_posX; }
     float GetPosY() const { return m_posY; }
 
-    bool IsAlive() { return m_isAlive; }
+    bool IsAlive() const { return m_isAlive; }
     void Destroy() { m_isAlive = false; }
 
     void SetPosition(float x, float y)
@@ -30,11 +40,32 @@ public:
     }
 
 private:
+    // プレイヤーから逃げる力を計算
+    void AddFleeForce(
+        float playerX,
+        float playerY,
+        float& forceX,
+        float& forceY
+    ) const;
+
+    // 自由移動する方向を決める
+    void ChooseNewWanderDirection();
+
+private:
     float m_posX;
     float m_posY;
-    // 動スピードや周期用
+
     float m_speed;
-    // 軌道計算用の経過時間蓄積
-    float m_timeAcc;
+
+    // 自由移動する方向
+    float m_wanderDirectionX;
+    float m_wanderDirectionY;
+
+    // 自由移動方向を変更するまでの経過時間
+    float m_wanderTimer;
+
+    // 方向をランダムに決めるための乱数生成器
+    std::mt19937 m_randomEngine;
+
     bool m_isAlive;
 };
