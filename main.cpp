@@ -16,7 +16,6 @@
 #include "TCPClient.h"
 #include "UDPSocket.h"
 #include <cstdio>
-#include "UDPSocket.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 
@@ -755,21 +754,34 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
                 }
 
                 // 古いパケットで座標を上書きしない
-                if (!hasRemoteSequence ||
-                    receivedSequence > lastRemoteSequence)
+                if (!hasRemoteSequence || receivedSequence > lastRemoteSequence)
                 {
-                    // 相手の座標を更新
-                    remotePlayer->SetPosition(
-                        remoteX,
-                        remoteY
-                    );
+                    if (!hasRemotePosition)
+                    {
+                        remotePlayer->SetPosition(
+                            remoteX,
+                            remoteY
+                        );
+
+                        hasRemotePosition = true;
+                    }
+                    else
+                    {
+                        remotePlayer->SetTargetPosition(
+                            remoteX,
+                            remoteY,
+                            NETWORK_SEND_INTERVAL
+                        );
+                    }
 
                     lastRemoteSequence = receivedSequence;
 
                     hasRemoteSequence = true;
-                    hasRemotePosition = true;
                 }
             }
+
+            // RemotePlayerの補間を更新
+            remotePlayer->UpdateInterpolation(deltaTime);
             
             // --------------------------------------------------------
             // 【3Dオブジェクトの描画】
@@ -816,7 +828,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance,_In_opt_ HINSTANCE hPrevInstance,_In
                 {
                     ctx->PSSetShader(g_pPixelShader, nullptr, 0);
                     
-                    ctx->PSGetShaderResources(0, 1, &g_pTextureRV);
+                    ctx->PSSetShaderResources(0,1,&g_pTextureRV);
                     
                     cb.mWorld = XMMatrixTranspose(remotePlayer->GetWorldMatrix(t));
                     
