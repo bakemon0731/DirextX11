@@ -57,6 +57,10 @@ private:
 
     float m_speed;
 
+    // 敵の現在の移動速度
+    float m_velocityX;
+    float m_velocityY;
+
     // 自由移動する方向
     float m_wanderDirectionX;
     float m_wanderDirectionY;
@@ -68,4 +72,6 @@ private:
     std::mt19937 m_randomEngine;
 
     bool m_isAlive;
+
+
 };

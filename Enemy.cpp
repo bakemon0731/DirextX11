@@ -38,6 +38,8 @@ Enemy::Enemy()
     : m_posX(0.0f),
     m_posY(0.0f),
     m_speed(1.5f),
+    m_velocityX(0.0f),
+    m_velocityY(0.0f),
     m_wanderDirectionX(1.0f),
     m_wanderDirectionY(0.0f),
     m_wanderTimer(0.0f),
@@ -200,8 +202,9 @@ void Enemy::Update(
             / BOUNDARY_MARGIN * BOUNDARY_WEIGHT;
     }
 
+
     // --------------------------------------------
-    // 最終的な移動方向を正規化
+    //  最終的な移動方向を正規化
     // --------------------------------------------
     float directionLength = std::sqrt(
         directionX * directionX +
@@ -220,16 +223,96 @@ void Enemy::Update(
     }
 
     // --------------------------------------------
-    //  敵を移動
+    // 目標速度を計算
     // --------------------------------------------
-    m_posX += directionX * m_speed * deltaTime;
-    m_posY += directionY * m_speed * deltaTime;
+    // AIが進みたい方向と最高速度から目標速度を作る
+    float desiredVelocityX = directionX * m_speed;
+    float desiredVelocityY = directionY * m_speed;
+
+    // --------------------------------------------
+    // 現在の速度と目標速度の差を計算
+    // --------------------------------------------
+    // この差が、速度を変化させるための操舵力になる
+    float steeringX = desiredVelocityX - m_velocityX;
+    float steeringY = desiredVelocityY - m_velocityY;
+
+    float steeringLength = std::sqrt(
+        steeringX * steeringX +
+        steeringY * steeringY
+    );
+
+    // 1秒あたりの最大加速度
+    constexpr float MAX_STEERING_ACCELERATION = 5.0f;
+
+    // --------------------------------------------
+    //  操舵力を制限
+    // --------------------------------------------
+    // 急激に速度が変化しないようにする
+    if (steeringLength > MAX_STEERING_ACCELERATION)
+    {
+        steeringX =
+            (steeringX / steeringLength) *
+            MAX_STEERING_ACCELERATION;
+
+        steeringY =
+            (steeringY / steeringLength) *
+            MAX_STEERING_ACCELERATION;
+    }
+
+    // --------------------------------------------
+    // 現在の速度を少しずつ変更
+    // --------------------------------------------
+    m_velocityX += steeringX * deltaTime;
+    m_velocityY += steeringY * deltaTime;
+
+    // --------------------------------------------
+    // 最高速度を超えないように制限
+    // --------------------------------------------
+    float currentSpeed = std::sqrt(
+        m_velocityX * m_velocityX +
+        m_velocityY * m_velocityY
+    );
+
+    if (currentSpeed > m_speed)
+    {
+        m_velocityX =
+            (m_velocityX / currentSpeed) * m_speed;
+
+        m_velocityY =
+            (m_velocityY / currentSpeed) * m_speed;
+    }
+
+    // --------------------------------------------
+    // 速度を使って敵を移動
+    // --------------------------------------------
+    m_posX += m_velocityX * deltaTime;
+    m_posY += m_velocityY * deltaTime;
 
     // --------------------------------------------
     // フィールド外に出ないように制限
     // --------------------------------------------
     m_posX = std::clamp(m_posX, MIN_X, MAX_X);
     m_posY = std::clamp(m_posY, MIN_Y, MAX_Y);
+
+    // 壁の外へ向かう速度を取り除く
+    if (m_posX <= MIN_X && m_velocityX < 0.0f)
+    {
+        m_velocityX = 0.0f;
+    }
+    else if (m_posX >= MAX_X && m_velocityX > 0.0f)
+    {
+        m_velocityX = 0.0f;
+    }
+
+    if (m_posY <= MIN_Y && m_velocityY < 0.0f)
+    {
+        m_velocityY = 0.0f;
+    }
+    else if (m_posY >= MAX_Y && m_velocityY > 0.0f)
+    {
+        m_velocityY = 0.0f;
+    }
+
 }
 
 // --------------------------------------------------------
@@ -245,3 +328,4 @@ XMMATRIX Enemy::GetWorldMatrix(float t)
 
     return mRotate * mTranslate;
 }
+
