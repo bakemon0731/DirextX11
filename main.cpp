@@ -1689,6 +1689,7 @@ int WINAPI WinMain(
         else if (currentPhase == GamePhase::Waiting)
         {
             RenderText(hWnd, L"エネミーチェイス", 180, 50, RGB(255, 255, 255));
+            RenderText(hWnd, L"逃げる敵にぶつかれ！", 245, 28, RGB(255, 220, 120));
 
             if (isHost)
             {
@@ -1716,6 +1717,7 @@ int WINAPI WinMain(
             wchar_t timerText[100]{};
             swprintf_s(timerText, L"残り時間：%d秒", static_cast<int>(displayedRemainingTime));
             RenderText(hWnd, timerText, 30, 28, RGB(255, 255, 255));
+            RenderText(hWnd, L"逃げる敵にぶつかれ！", 68, 26, RGB(255, 220, 120));
         }
         else if (currentPhase == GamePhase::PlayerAwon || currentPhase == GamePhase::PlayerBWon)
         {
